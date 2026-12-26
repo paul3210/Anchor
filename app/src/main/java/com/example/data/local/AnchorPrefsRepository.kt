@@ -599,7 +599,48 @@ class AnchorPrefsRepository(context: Context) {
     fun isUlyssesPactTimerActiveNow(nowMs: Long = System.currentTimeMillis()): Boolean {
         val running = prefs.getBoolean(KEY_TIMER_RUNNING, false)
         val ulyssesEnabled = prefs.getBoolean(KEY_ULYSSES_PACT, false)
-        return running && ulyssesEnabled && remainingTimerSecondsNow(nowMs) > 0
+        val isBreak = prefs.getBoolean(KEY_TIMER_IS_BREAK, false)
+        return running && !isBreak && ulyssesEnabled && remainingTimerSecondsNow(nowMs) > 0
+    }
+
+    fun startBreakTimer(durationMinutes: Int) {
+        val safeMinutes = durationMinutes.coerceIn(1, 180)
+        val endEpochMs = System.currentTimeMillis() + safeMinutes * 60_000L
+        prefs.edit()
+            .putLong(KEY_BREAK_END_EPOCH_MS, endEpochMs)
+            .putBoolean(KEY_TIMER_IS_BREAK, true)
+            .commit()
+    }
+
+    fun clearBreakTimer() {
+        prefs.edit()
+            .putLong(KEY_BREAK_END_EPOCH_MS, 0L)
+            .putBoolean(KEY_TIMER_IS_BREAK, false)
+            .commit()
+    }
+
+    fun isBreakTimerActiveNow(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val breakEndMs = prefs.getLong(KEY_BREAK_END_EPOCH_MS, 0L)
+        if (breakEndMs > nowMs) return true
+        val running = prefs.getBoolean(KEY_TIMER_RUNNING, false)
+        val isBreak = prefs.getBoolean(KEY_TIMER_IS_BREAK, false)
+        return running && isBreak && remainingTimerSecondsNow(nowMs) > 0
+    }
+
+    fun hasActivePassForPackage(
+        packageName: String,
+        appLabel: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        val rawPasses = prefs.getString(KEY_PACKAGE_PASSES_JSON, null)
+        if (!rawPasses.isNullOrBlank() && packageName.isNotBlank()) {
+            val packageExpiry = runCatching {
+                JSONObject(rawPasses).optLong(packageName, 0L)
+            }.getOrDefault(0L)
+            if (packageExpiry > nowMs) return true
+        }
+        val matchedGateway = findGatewayForApp(packageName, appLabel)
+        return matchedGateway?.hasActivePass(nowMs) == true
     }
 
     fun findGatewayForApp(packageName: String, appLabel: String): ImpulseGatewayItem? {
@@ -739,8 +780,16 @@ class AnchorPrefsRepository(context: Context) {
         }
     }
 
-    fun recordMindfulPass(triggerTag: String, gatewayId: String?, minutesDeducted: Int = 5) {
-        val passExpiry = System.currentTimeMillis() + minutesDeducted * 60_000L
+    fun recordMindfulPass(
+        triggerTag: String,
+        gatewayId: String?,
+        minutesDeducted: Int = 5,
+        packageName: String = "",
+    ) {
+        val now = System.currentTimeMillis()
+        val passExpiry = now + minutesDeducted * 60_000L
+        var resolvedPackageName = packageName.trim()
+
         updateAndPersist { current ->
             val updatedTriggers = current.triggerCounts.toMutableMap().apply {
                 put(triggerTag, (get(triggerTag) ?: 0) + 1)
@@ -748,6 +797,9 @@ class AnchorPrefsRepository(context: Context) {
             val updatedGateways = if (gatewayId != null) {
                 current.gateways.map { gw ->
                     if (gw.id == gatewayId) {
+                        if (resolvedPackageName.isBlank() && gw.packageName.isNotBlank()) {
+                            resolvedPackageName = gw.packageName
+                        }
                         gw.copy(opensUsed = gw.opensUsed + 1, activePassUntilMs = passExpiry)
                     } else {
                         gw
@@ -763,6 +815,18 @@ class AnchorPrefsRepository(context: Context) {
                 triggerCounts = updatedTriggers,
                 gateways = updatedGateways,
             )
+        }
+
+        if (resolvedPackageName.isNotBlank()) {
+            val existingRaw = prefs.getString(KEY_PACKAGE_PASSES_JSON, null)
+            val obj = runCatching {
+                if (existingRaw.isNullOrBlank()) JSONObject() else JSONObject(existingRaw)
+            }.getOrElse { JSONObject() }
+            obj.put(resolvedPackageName, passExpiry)
+            prefs.edit().putString(KEY_PACKAGE_PASSES_JSON, obj.toString()).commit()
+        } else {
+            // Ensure gateways JSON is also flushed immediately before service resumes monitoring
+            prefs.edit().putString(KEY_GATEWAYS, serializeGateways(_state.value.gateways)).commit()
         }
     }
 
@@ -1054,6 +1118,9 @@ class AnchorPrefsRepository(context: Context) {
         private const val KEY_TIMER_PAUSED_REMAINING_SEC = "timer_paused_remaining_seconds"
         private const val KEY_TIMER_END_EPOCH_MS = "timer_end_epoch_ms"
         private const val KEY_TIMER_BROKEN_BY_SERVICE = "timer_broken_by_service"
+        private const val KEY_TIMER_IS_BREAK = "timer_is_break"
+        private const val KEY_BREAK_END_EPOCH_MS = "break_timer_end_epoch_ms"
+        private const val KEY_PACKAGE_PASSES_JSON = "package_active_passes_json"
         private const val KEY_GUEST_FOCUS_ID = "guest_focus_id"
         private const val KEY_DISPLAY_NAME = "profile_display_name"
         private const val KEY_IS_GOOGLE_LINKED = "is_google_account_linked"

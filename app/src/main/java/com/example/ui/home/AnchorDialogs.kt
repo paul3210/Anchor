@@ -99,6 +99,12 @@ fun EmergencyBreakDialog(
     val canUnlockViaReflection = wordCount >= 15
     val canUnlockViaClip = clipStarted && clipSecondsLeft == 0
 
+    LaunchedEffect(isProUnlocked) {
+        if (!isProUnlocked) {
+            MonetizationLocator.rewardedAdManager?.initializeAsync(isProUnlocked = false)
+        }
+    }
+
     LaunchedEffect(clipStarted) {
         if (clipStarted && clipSecondsLeft > 0) {
             while (clipSecondsLeft > 0) {
@@ -887,6 +893,12 @@ fun StreakShieldDialog(
     val context = LocalContext.current
     var watchingClip by remember { mutableStateOf(false) }
     var secondsLeft by remember { mutableIntStateOf(30) }
+
+    LaunchedEffect(isProUnlocked) {
+        if (!isProUnlocked) {
+            MonetizationLocator.rewardedAdManager?.initializeAsync(isProUnlocked = false)
+        }
+    }
 
     LaunchedEffect(watchingClip) {
         if (watchingClip && secondsLeft > 0) {

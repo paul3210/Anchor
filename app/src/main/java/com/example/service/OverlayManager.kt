@@ -6,6 +6,7 @@ import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -32,10 +33,15 @@ import com.example.ui.overlays.ActiveInterceptionOverlay
 import com.example.ui.overlays.InterceptionOverlayHost
 import com.example.ui.theme.AnchorAppTheme
 import kotlinx.coroutines.delay
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Crash-safe WindowManager overlay host for rendering full-screen Jetpack Compose
  * interception screens above other apps using TYPE_APPLICATION_OVERLAY.
+ *
+ * Uses an atomic [isOverlayShowing] flag and a 600ms per-package debounce so
+ * internal activity transitions inside restricted apps never flicker or loop.
  */
 class OverlayManager(private val context: Context) {
 
@@ -43,13 +49,18 @@ class OverlayManager(private val context: Context) {
     private val windowManager = appContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    private val isOverlayShowing = AtomicBoolean(false)
+    private val isExitingToHome = AtomicBoolean(false)
+    private val lastShowTimestamps = ConcurrentHashMap<String, Long>()
+
     private var rootContainer: FrameLayout? = null
     private var lifecycleOwner: OverlayLifecycleOwner? = null
+    @Volatile
     private var currentPackageName: String? = null
     private var currentOverlay: ActiveInterceptionOverlay? = null
 
     val isShowing: Boolean
-        get() = rootContainer != null
+        get() = isOverlayShowing.get() && rootContainer != null
 
     val activePackageName: String?
         get() = currentPackageName
@@ -69,138 +80,201 @@ class OverlayManager(private val context: Context) {
         onGrantFiveMinPass: (triggerTag: String, gatewayId: String) -> Unit,
         onDismissRequested: () -> Unit,
     ) {
-        mainHandler.post {
-            if (!BlockerPermissionHelper.isOverlayPermissionGranted(appContext)) return@post
-
-            // Avoid tearing down and recreating the exact same overlay for duplicate window events
-            if (isShowing && currentPackageName == targetPackageName && currentOverlay == overlay) {
-                return@post
-            }
-
-            dismissInternal()
-
-            val owner = OverlayLifecycleOwner()
-            owner.onCreate()
-            owner.onStart()
-            owner.onResume()
-            lifecycleOwner = owner
-            currentPackageName = targetPackageName
-            currentOverlay = overlay
-
-            val container = object : FrameLayout(appContext) {
-                override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-                    if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
-                        onReturnToFocusHome()
-                        dismiss()
-                        return true
-                    }
-                    return super.dispatchKeyEvent(event)
-                }
-            }.apply {
-                isFocusable = true
-                isFocusableInTouchMode = true
-                setViewTreeLifecycleOwner(owner)
-                setViewTreeViewModelStoreOwner(owner)
-                setViewTreeSavedStateRegistryOwner(owner)
-            }
-
-            val resolvedDark = isDarkTheme ||
-                (appContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-                Configuration.UI_MODE_NIGHT_YES
-
-            val composeView = ComposeView(appContext).apply {
-                setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-                setViewTreeLifecycleOwner(owner)
-                setViewTreeViewModelStoreOwner(owner)
-                setViewTreeSavedStateRegistryOwner(owner)
-                setContent {
-                    var liveRemaining by remember(overlay) { mutableIntStateOf(initialRemainingSeconds) }
-
-                    LaunchedEffect(overlay) {
-                        while (true) {
-                            delay(1_000L)
-                            liveRemaining = remainingSecondsProvider().coerceAtLeast(0)
-                        }
-                    }
-
-                    AnchorAppTheme(darkTheme = resolvedDark) {
-                        InterceptionOverlayHost(
-                            overlay = overlay,
-                            remainingTimerSeconds = liveRemaining,
-                            focusIntegrityStreak = focusIntegrityStreak,
-                            isProIroncladActive = isProIroncladActive,
-                            initialTrigger = initialTrigger,
-                            enableBackHandler = false,
-                            isSystemOverlay = true,
-                            onReturnToFocusHome = {
-                                dismiss()
-                                onReturnToFocusHome()
-                            },
-                            onEmergencyBreakConfirmed = {
-                                onEmergencyBreakConfirmed()
-                                dismiss()
-                            },
-                            onStepBackWithXp = { trigger, gatewayId ->
-                                onStepBackWithXp(trigger, gatewayId)
-                                dismiss()
-                            },
-                            onGrantFiveMinPass = { trigger, gatewayId ->
-                                onGrantFiveMinPass(trigger, gatewayId)
-                                dismiss()
-                            },
-                            onDismiss = {
-                                dismiss()
-                                onDismissRequested()
-                            },
-                        )
-                    }
-                }
-            }
-
-            container.addView(
-                composeView,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                ),
+        val showBlock = {
+            showInternal(
+                targetPackageName = targetPackageName,
+                overlay = overlay,
+                initialRemainingSeconds = initialRemainingSeconds,
+                remainingSecondsProvider = remainingSecondsProvider,
+                focusIntegrityStreak = focusIntegrityStreak,
+                isProIroncladActive = isProIroncladActive,
+                initialTrigger = initialTrigger,
+                isDarkTheme = isDarkTheme,
+                onReturnToFocusHome = onReturnToFocusHome,
+                onEmergencyBreakConfirmed = onEmergencyBreakConfirmed,
+                onStepBackWithXp = onStepBackWithXp,
+                onGrantFiveMinPass = onGrantFiveMinPass,
+                onDismissRequested = onDismissRequested,
             )
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            showBlock()
+        } else {
+            mainHandler.post(showBlock)
+        }
+    }
 
-            val windowType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            } else {
-                @Suppress("DEPRECATION")
-                WindowManager.LayoutParams.TYPE_PHONE
+    private fun showInternal(
+        targetPackageName: String,
+        overlay: ActiveInterceptionOverlay,
+        initialRemainingSeconds: Int,
+        remainingSecondsProvider: () -> Int,
+        focusIntegrityStreak: Int,
+        isProIroncladActive: Boolean,
+        initialTrigger: String,
+        isDarkTheme: Boolean,
+        onReturnToFocusHome: () -> Unit,
+        onEmergencyBreakConfirmed: () -> Unit,
+        onStepBackWithXp: (triggerTag: String, gatewayId: String) -> Unit,
+        onGrantFiveMinPass: (triggerTag: String, gatewayId: String) -> Unit,
+        onDismissRequested: () -> Unit,
+    ) {
+        if (!BlockerPermissionHelper.isOverlayPermissionGranted(appContext)) return
+        if (isExitingToHome.get()) return
+
+        // Never tear down and re-add when the overlay is already visible for this package
+        // (e.g. YouTube transitioning between internal activities).
+        if (isOverlayShowing.get() && currentPackageName == targetPackageName) {
+            return
+        }
+
+        // 600ms timestamp debounce per package name
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val lastShownAt = lastShowTimestamps[targetPackageName] ?: 0L
+        if (nowElapsed - lastShownAt < PACKAGE_DEBOUNCE_MS) {
+            return
+        }
+        lastShowTimestamps[targetPackageName] = nowElapsed
+
+        dismissInternal()
+
+        val owner = OverlayLifecycleOwner()
+        owner.onCreate()
+        owner.onStart()
+        owner.onResume()
+        lifecycleOwner = owner
+        currentPackageName = targetPackageName
+        currentOverlay = overlay
+        isOverlayShowing.set(true)
+
+        val exitToHomeCleanly: (() -> Unit) -> Unit = { performActionAndGoHome ->
+            if (!isExitingToHome.getAndSet(true)) {
+                performActionAndGoHome()
+                mainHandler.postDelayed({ dismissInternal() }, HOME_EXIT_REMOVE_DELAY_MS)
             }
+        }
 
-            val params = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT,
-                windowType,
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                PixelFormat.TRANSLUCENT,
-            ).apply {
-                gravity = Gravity.TOP or Gravity.START
-                softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        val container = object : FrameLayout(appContext) {
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                    exitToHomeCleanly { onReturnToFocusHome() }
+                    return true
+                }
+                return super.dispatchKeyEvent(event)
             }
+        }.apply {
+            isFocusable = true
+            isFocusableInTouchMode = true
+            setViewTreeLifecycleOwner(owner)
+            setViewTreeViewModelStoreOwner(owner)
+            setViewTreeSavedStateRegistryOwner(owner)
+        }
 
-            val attached = runCatching {
-                windowManager.addView(container, params)
-                rootContainer = container
-                true
-            }.getOrDefault(false)
+        val resolvedDark = isDarkTheme ||
+            (appContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
 
-            if (!attached) {
-                owner.onDestroy()
-                lifecycleOwner = null
-                currentPackageName = null
-                currentOverlay = null
+        val composeView = ComposeView(appContext).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setViewTreeLifecycleOwner(owner)
+            setViewTreeViewModelStoreOwner(owner)
+            setViewTreeSavedStateRegistryOwner(owner)
+            setContent {
+                var liveRemaining by remember(overlay) { mutableIntStateOf(initialRemainingSeconds) }
+
+                LaunchedEffect(overlay) {
+                    while (true) {
+                        delay(1_000L)
+                        liveRemaining = remainingSecondsProvider().coerceAtLeast(0)
+                    }
+                }
+
+                AnchorAppTheme(darkTheme = resolvedDark) {
+                    InterceptionOverlayHost(
+                        overlay = overlay,
+                        remainingTimerSeconds = liveRemaining,
+                        focusIntegrityStreak = focusIntegrityStreak,
+                        isProIroncladActive = isProIroncladActive,
+                        initialTrigger = initialTrigger,
+                        enableBackHandler = false,
+                        isSystemOverlay = true,
+                        onReturnToFocusHome = {
+                            exitToHomeCleanly { onReturnToFocusHome() }
+                        },
+                        onEmergencyBreakConfirmed = {
+                            onEmergencyBreakConfirmed()
+                            dismissInternal()
+                        },
+                        onStepBackWithXp = { trigger, gatewayId ->
+                            exitToHomeCleanly { onStepBackWithXp(trigger, gatewayId) }
+                        },
+                        onGrantFiveMinPass = { trigger, gatewayId ->
+                            onGrantFiveMinPass(trigger, gatewayId)
+                            dismissInternal()
+                        },
+                        onDismiss = {
+                            exitToHomeCleanly { onDismissRequested() }
+                        },
+                    )
+                }
             }
+        }
+
+        container.addView(
+            composeView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+
+        val windowType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            windowType,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        }
+
+        val attached = runCatching {
+            windowManager.addView(container, params)
+            rootContainer = container
+            true
+        }.getOrDefault(false)
+
+        if (!attached) {
+            isOverlayShowing.set(false)
+            isExitingToHome.set(false)
+            owner.onDestroy()
+            lifecycleOwner = null
+            currentPackageName = null
+            currentOverlay = null
         }
     }
 
     fun dismiss() {
-        mainHandler.post { dismissInternal() }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            if (!isExitingToHome.get()) {
+                dismissInternal()
+            }
+        } else {
+            mainHandler.post {
+                if (!isExitingToHome.get()) {
+                    dismissInternal()
+                }
+            }
+        }
     }
 
     private fun dismissInternal() {
@@ -210,12 +284,19 @@ class OverlayManager(private val context: Context) {
         lifecycleOwner = null
         currentPackageName = null
         currentOverlay = null
+        isOverlayShowing.set(false)
+        isExitingToHome.set(false)
 
         if (view != null) {
             runCatching { windowManager.removeViewImmediate(view) }
                 .onFailure { runCatching { windowManager.removeView(view) } }
         }
         owner?.onDestroy()
+    }
+
+    companion object {
+        private const val PACKAGE_DEBOUNCE_MS = 600L
+        private const val HOME_EXIT_REMOVE_DELAY_MS = 150L
     }
 }
 

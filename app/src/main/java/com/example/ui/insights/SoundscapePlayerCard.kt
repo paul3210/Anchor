@@ -318,6 +318,10 @@ private fun SoundscapeSponsorUnlockDialog(
     var clipStarted by remember { mutableStateOf(false) }
     var secondsLeft by remember { mutableIntStateOf(30) }
 
+    LaunchedEffect(Unit) {
+        MonetizationLocator.rewardedAdManager?.initializeAsync(isProUnlocked = false)
+    }
+
     LaunchedEffect(clipStarted) {
         if (clipStarted && secondsLeft > 0) {
             while (secondsLeft > 0) {

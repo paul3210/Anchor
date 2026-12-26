@@ -15,6 +15,9 @@ import com.example.ui.overlays.navigateToAndroidHome
  * Monitors foreground app transitions (TYPE_WINDOW_STATE_CHANGED) to enforce
  * Rule A (Active Ulysses Pact / Attention Rhythm), Rule B (Impulse Gateway under limit),
  * Rule C (Impulse Gateway limit reached), and the 45-minute Doomscroll Pattern Interrupter.
+ *
+ * Strictly renders ONLY the single WindowManager Compose overlay (TYPE_APPLICATION_OVERLAY)
+ * and never starts MainActivity from AccessibilityService.
  */
 class AnchorAccessibilityService : AccessibilityService() {
 
@@ -22,7 +25,6 @@ class AnchorAccessibilityService : AccessibilityService() {
     private lateinit var overlayManager: OverlayManager
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private var lastForegroundPackage: String? = null
     private var trackedPackage: String? = null
     private var trackedAppLabel: String? = null
     private var trackedStartTimeMs: Long = 0L
@@ -57,21 +59,29 @@ class AnchorAccessibilityService : AccessibilityService() {
         if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkgName = event.packageName?.toString()?.takeIf { it.isNotBlank() } ?: return
 
+        // Ignore events from Anchor itself, SystemUI, the default home launcher, keyboards, or Settings
+        // without tearing down an active overlay, preventing window-event flicker loops.
         if (shouldIgnorePackage(pkgName)) {
-            if (pkgName == packageName || isHomeLauncher(pkgName)) {
-                overlayManager.dismiss()
-                resetDoomscrollTracking()
-            }
             return
         }
 
-        if (pkgName == lastForegroundPackage && overlayManager.isShowing) {
-            return
-        }
-        lastForegroundPackage = pkgName
-
+        // Check SharedPreferences BEFORE evaluating restricted apps:
+        // if a break timer is active OR the foreground package has an unexpired 5m Mindful Pass,
+        // remove any active overlay and immediately return.
         prefsRepository.reloadFromPrefs()
         val appLabel = resolveAppLabel(pkgName)
+        if (prefsRepository.isBreakTimerActiveNow() ||
+            prefsRepository.hasActivePassForPackage(pkgName, appLabel)
+        ) {
+            overlayManager.dismiss()
+            resetDoomscrollTracking()
+            return
+        }
+
+        // Avoid re-evaluating when an overlay is already visible for this package.
+        if (overlayManager.isShowing && overlayManager.activePackageName == pkgName) {
+            return
+        }
 
         // Track continuous foreground time for 45-minute Doomscroll Pattern Interrupter
         val isTrackedSocial = prefsRepository.isTrackedSocialPackage(pkgName, appLabel)
@@ -120,22 +130,26 @@ class AnchorAccessibilityService : AccessibilityService() {
                 isProIroncladActive = isIronclad,
                 initialTrigger = state.activeTriggerTag,
                 isDarkTheme = prefsRepository.isDarkThemeSnapshot(),
-                onReturnToFocusHome = { navigateToAndroidHome(applicationContext) },
+                onReturnToFocusHome = { performHomeAction() },
                 onEmergencyBreakConfirmed = { prefsRepository.emergencyBreakFromService() },
                 onStepBackWithXp = { triggerTag, gatewayId ->
                     prefsRepository.recordResistedImpulse(triggerTag, gatewayId, xpAwarded = 15)
-                    navigateToAndroidHome(applicationContext)
+                    performHomeAction()
                 },
                 onGrantFiveMinPass = { triggerTag, gatewayId ->
-                    prefsRepository.recordMindfulPass(triggerTag, gatewayId, minutesDeducted = 5)
+                    prefsRepository.recordMindfulPass(
+                        triggerTag = triggerTag,
+                        gatewayId = gatewayId,
+                        minutesDeducted = 5,
+                        packageName = pkgName,
+                    )
                 },
-                onDismissRequested = { navigateToAndroidHome(applicationContext) },
+                onDismissRequested = { performHomeAction() },
             )
             return
         }
 
-        // Skip Rule B / C when user has an active 5-minute mindful pass for this gateway
-        if (gateway == null || gateway.hasActivePass()) {
+        if (gateway == null) {
             overlayManager.dismiss()
             return
         }
@@ -151,16 +165,21 @@ class AnchorAccessibilityService : AccessibilityService() {
                 isProIroncladActive = false,
                 initialTrigger = state.activeTriggerTag,
                 isDarkTheme = prefsRepository.isDarkThemeSnapshot(),
-                onReturnToFocusHome = { navigateToAndroidHome(applicationContext) },
+                onReturnToFocusHome = { performHomeAction() },
                 onEmergencyBreakConfirmed = {},
                 onStepBackWithXp = { triggerTag, gatewayId ->
                     prefsRepository.recordResistedImpulse(triggerTag, gatewayId, xpAwarded = 15)
-                    navigateToAndroidHome(applicationContext)
+                    performHomeAction()
                 },
                 onGrantFiveMinPass = { triggerTag, gatewayId ->
-                    prefsRepository.recordMindfulPass(triggerTag, gatewayId, minutesDeducted = 5)
+                    prefsRepository.recordMindfulPass(
+                        triggerTag = triggerTag,
+                        gatewayId = gatewayId,
+                        minutesDeducted = 5,
+                        packageName = pkgName,
+                    )
                 },
-                onDismissRequested = { navigateToAndroidHome(applicationContext) },
+                onDismissRequested = { performHomeAction() },
             )
             return
         }
@@ -175,17 +194,29 @@ class AnchorAccessibilityService : AccessibilityService() {
             isProIroncladActive = false,
             initialTrigger = state.activeTriggerTag,
             isDarkTheme = prefsRepository.isDarkThemeSnapshot(),
-            onReturnToFocusHome = { navigateToAndroidHome(applicationContext) },
+            onReturnToFocusHome = { performHomeAction() },
             onEmergencyBreakConfirmed = {},
             onStepBackWithXp = { triggerTag, gatewayId ->
                 prefsRepository.recordResistedImpulse(triggerTag, gatewayId, xpAwarded = 15)
-                navigateToAndroidHome(applicationContext)
+                performHomeAction()
             },
             onGrantFiveMinPass = { triggerTag, gatewayId ->
-                prefsRepository.recordMindfulPass(triggerTag, gatewayId, minutesDeducted = 5)
+                prefsRepository.recordMindfulPass(
+                    triggerTag = triggerTag,
+                    gatewayId = gatewayId,
+                    minutesDeducted = 5,
+                    packageName = pkgName,
+                )
             },
-            onDismissRequested = { navigateToAndroidHome(applicationContext) },
+            onDismissRequested = { performHomeAction() },
         )
+    }
+
+    private fun performHomeAction() {
+        val handled = performGlobalAction(GLOBAL_ACTION_HOME)
+        if (!handled) {
+            navigateToAndroidHome(applicationContext)
+        }
     }
 
     override fun onInterrupt() {
@@ -217,7 +248,7 @@ class AnchorAccessibilityService : AccessibilityService() {
     }
 
     private fun shouldIgnorePackage(pkgName: String): Boolean {
-        if (pkgName == packageName) return true
+        if (pkgName == applicationContext.packageName) return true
         if (pkgName == "com.android.systemui") return true
         if (pkgName == "com.android.settings") return true
         if (pkgName.contains("inputmethod", ignoreCase = true)) return true

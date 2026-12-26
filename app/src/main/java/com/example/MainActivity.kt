@@ -38,9 +38,6 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         appContainer = AnchorAppContainer(applicationContext)
-        appContainer.rewardedAdManager.initializeAsync(
-            isProUnlocked = appContainer.prefsRepository.state.value.isProUnlocked,
-        )
         appContainer.billingManager.startConnection()
 
         setContent {

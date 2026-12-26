@@ -13,6 +13,8 @@ import com.google.android.gms.ads.LoadAdError
 import com.google.android.gms.ads.MobileAds
 import com.google.android.gms.ads.rewarded.RewardedAd
 import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -20,6 +22,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.io.File
 
 /**
  * Manages optional, voluntary Rewarded Ads using Google's official Android test
@@ -44,12 +47,22 @@ class RewardedAdManager(context: Context) {
 
     fun initializeAsync(isProUnlocked: Boolean) {
         lastKnownProStatus = isProUnlocked
+        if (isProUnlocked) {
+            return
+        }
         if (isInitialized) {
-            if (!isProUnlocked) preloadIfNeeded()
+            preloadIfNeeded()
             return
         }
         scope.launch {
             runCatching {
+                val playServicesStatus = GoogleApiAvailability.getInstance()
+                    .isGooglePlayServicesAvailable(appContext)
+                if (playServicesStatus != ConnectionResult.SUCCESS) {
+                    Log.d(TAG, "Play Services unavailable ($playServicesStatus); using offline fallback countdown.")
+                    return@launch
+                }
+                ensureWebViewCacheDirs()
                 MobileAds.initialize(appContext) {
                     isInitialized = true
                     if (!lastKnownProStatus) {
@@ -62,18 +75,28 @@ class RewardedAdManager(context: Context) {
         }
     }
 
+    private fun ensureWebViewCacheDirs() {
+        runCatching {
+            val baseCache = File(appContext.cacheDir, "WebView/Default/HTTP Cache/Code Cache")
+            File(baseCache, "js").mkdirs()
+            File(baseCache, "wasm").mkdirs()
+        }
+    }
+
     fun updateProStatus(isProUnlocked: Boolean) {
         lastKnownProStatus = isProUnlocked
         if (isProUnlocked) {
             rewardedAd = null
             _isAdReady.value = false
+        } else if (!isInitialized) {
+            initializeAsync(isProUnlocked = false)
         } else {
             preloadIfNeeded()
         }
     }
 
     fun preloadIfNeeded() {
-        if (lastKnownProStatus || isLoading || rewardedAd != null) return
+        if (!isInitialized || lastKnownProStatus || isLoading || rewardedAd != null) return
         mainHandler.post {
             if (lastKnownProStatus || isLoading || rewardedAd != null) return@post
             isLoading = true

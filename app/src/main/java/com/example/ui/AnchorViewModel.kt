@@ -170,6 +170,7 @@ class AnchorViewModel(
             totalSeconds = total,
             remainingSeconds = startingSeconds,
         )
+        prefsRepository.clearBreakTimer()
         prefsRepository.syncActiveTimer(
             isRunning = true,
             isPaused = false,
