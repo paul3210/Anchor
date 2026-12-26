@@ -1,0 +1,194 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.local.ThemeMode
+import com.example.di.AnchorAppContainer
+import com.example.service.AnchorFocusService
+import com.example.ui.AnchorViewModel
+import com.example.ui.components.AnchorEmblem
+import com.example.ui.navigation.AnchorMainScaffold
+import com.example.ui.onboarding.OnboardingFlow
+import com.example.ui.overlays.InterceptionOverlayHost
+import com.example.ui.overlays.navigateToAndroidHome
+import com.example.ui.theme.AnchorAppTheme
+
+class MainActivity : ComponentActivity() {
+    private lateinit var appContainer: AnchorAppContainer
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        appContainer = AnchorAppContainer(applicationContext)
+        appContainer.rewardedAdManager.initializeAsync(
+            isProUnlocked = appContainer.prefsRepository.state.value.isProUnlocked,
+        )
+        appContainer.billingManager.startConnection()
+
+        setContent {
+            val viewModel: AnchorViewModel = viewModel(
+                factory = remember {
+                    AnchorViewModel.Factory(
+                        repository = appContainer.repository,
+                        prefsRepository = appContainer.prefsRepository,
+                        onStartUlyssesService = {
+                            AnchorFocusService.startForUlyssesSession(applicationContext)
+                        },
+                        onStartRhythmService = { title ->
+                            AnchorFocusService.startForRhythm(applicationContext, title)
+                        },
+                        onStopFocusService = {
+                            AnchorFocusService.stop(applicationContext)
+                        },
+                    )
+                },
+            )
+            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val activeOverlay by viewModel.activeOverlay.collectAsStateWithLifecycle()
+            val isAuthBusy by viewModel.isAuthBusy.collectAsStateWithLifecycle()
+
+            val systemDark = isSystemInDarkTheme()
+            val isDarkTheme = when (uiState.preferences.themeMode) {
+                ThemeMode.SYSTEM -> systemDark
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
+            }
+
+            LaunchedEffect(isDarkTheme) {
+                viewModel.syncDarkThemeSnapshot(isDarkTheme)
+            }
+
+            AnchorAppTheme(darkTheme = isDarkTheme) {
+                Crossfade(
+                    targetState = when {
+                        !uiState.isInitialized -> RootDestination.LOADING
+                        !uiState.preferences.onboardingCompleted -> RootDestination.ONBOARDING
+                        else -> RootDestination.MAIN
+                    },
+                    animationSpec = tween(260),
+                    label = "root_destination_crossfade",
+                ) { destination ->
+                    when (destination) {
+                        RootDestination.LOADING -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(MaterialTheme.colorScheme.background),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AnchorEmblem(size = 64.dp)
+                            }
+                        }
+
+                        RootDestination.ONBOARDING -> {
+                            OnboardingFlow(
+                                initialBudgetMinutes = uiState.preferences.dailyAttentionBudgetMinutes,
+                                initialTrigger = uiState.preferences.primaryTrigger,
+                                onComplete = viewModel::completeOnboarding,
+                            )
+                        }
+
+                        RootDestination.MAIN -> {
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                AnchorMainScaffold(
+                                    uiState = uiState,
+                                    isDarkTheme = isDarkTheme,
+                                    onToggleTheme = { viewModel.toggleThemeMode(isDarkTheme) },
+                                    onSelectPreset = viewModel::selectTimerPreset,
+                                    onToggleUlyssesPact = viewModel::setUlyssesPactEnabled,
+                                    onToggleIroncladMode = viewModel::setIroncladModeEnabled,
+                                    onStartOrResumeTimer = viewModel::startOrResumeTimer,
+                                    onPauseTimer = viewModel::pauseTimer,
+                                    onEmergencyBreak = viewModel::emergencyBreakTimer,
+                                    onResistImpulse = viewModel::resistImpulse,
+                                    onEnterMindfully = viewModel::enterMindfullyFiveMinPass,
+                                    onAddGateway = viewModel::addImpulseGateway,
+                                    onRemoveGateway = viewModel::removeImpulseGateway,
+                                    onSetProUnlocked = viewModel::setProUnlocked,
+                                    onRestoreStreakShield = viewModel::restoreStreakShield,
+                                    onToggleRhythm = viewModel::toggleRhythmEnabled,
+                                    onSaveRhythm = viewModel::saveRhythm,
+                                    onDeleteRhythm = viewModel::deleteRhythm,
+                                    onAddBlueprint = viewModel::addBlueprint,
+                                    onDismissSessionComplete = viewModel::dismissSessionComplete,
+                                    onOpenOverlay = viewModel::showOverlay,
+                                    onShowBanner = viewModel::showBanner,
+                                    onResumeSync = viewModel::syncFromSystemState,
+                                    isAuthBusy = isAuthBusy,
+                                    onSaveDisplayName = viewModel::updateDisplayName,
+                                    onContinueWithGoogle = viewModel::linkWithGoogle,
+                                    onSignOut = viewModel::signOutGoogleAccount,
+                                    onPartnerInviteSent = viewModel::recordPartnerInviteSent,
+                                    soundscapeEngine = appContainer.soundscapeEngine,
+                                    onDismissBanner = viewModel::dismissBanner,
+                                )
+
+                                activeOverlay?.let { overlay ->
+                                    InterceptionOverlayHost(
+                                        overlay = overlay,
+                                        remainingTimerSeconds = uiState.timerState.remainingSeconds,
+                                        focusIntegrityStreak = uiState.interactive.focusIntegrityStreak,
+                                        isProIroncladActive = uiState.interactive.isProUnlocked &&
+                                            uiState.interactive.ulyssesPactEnabled &&
+                                            uiState.interactive.ironcladModeEnabled,
+                                        initialTrigger = uiState.effectiveTriggerTag,
+                                        onReturnToFocusHome = {
+                                            viewModel.dismissOverlay()
+                                            navigateToAndroidHome(this@MainActivity)
+                                        },
+                                        onEmergencyBreakConfirmed = {
+                                            viewModel.emergencyBreakTimer()
+                                            viewModel.dismissOverlay()
+                                        },
+                                        onStepBackWithXp = { triggerTag, gatewayId ->
+                                            viewModel.resistImpulse(triggerTag, gatewayId)
+                                            viewModel.dismissOverlay()
+                                            navigateToAndroidHome(this@MainActivity)
+                                        },
+                                        onGrantFiveMinPass = { triggerTag, gatewayId ->
+                                            viewModel.enterMindfullyFiveMinPass(triggerTag, gatewayId)
+                                            viewModel.dismissOverlay()
+                                        },
+                                        onDismiss = viewModel::dismissOverlay,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        if (::appContainer.isInitialized) {
+            appContainer.soundscapeEngine.stop()
+            appContainer.billingManager.endConnection()
+        }
+        super.onDestroy()
+    }
+}
+
+private enum class RootDestination {
+    LOADING,
+    ONBOARDING,
+    MAIN,
+}

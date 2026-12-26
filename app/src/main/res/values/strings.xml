@@ -1,0 +1,73 @@
+<resources>
+    <string name="app_name">Anchor</string>
+
+    <!-- Onboarding Screen 1 -->
+    <string name="onboarding_badge">BEHAVIORAL NEUROSCIENCE</string>
+    <string name="onboarding_title">Reclaim Your Attention</string>
+    <string name="onboarding_subtitle">Anchor helps you pause before impulse becomes habit. Retrain your dopamine pathways through science-backed friction.</string>
+    <string name="onboarding_pillar_1_title">Interrupt Autopilot</string>
+    <string name="onboarding_pillar_1_body">Introduce a calm 10-second breathing pause before reflexive app opens rewrite your neural reward loop.</string>
+    <string name="onboarding_pillar_2_title">Pre-Commit with Ulysses Pacts</string>
+    <string name="onboarding_pillar_2_body">Design scheduled boundaries while your prefrontal cortex is clear, so fatigue never decides your evening.</string>
+    <string name="onboarding_pillar_3_title">Decode Emotional Triggers</string>
+    <string name="onboarding_pillar_3_body">Log the state behind each urge to transform mindless scrolling into actionable self-awareness.</string>
+    <string name="onboarding_begin_reset">Begin Reset</string>
+    <string name="onboarding_step_indicator_1">Step 1 of 2</string>
+    <string name="onboarding_step_indicator_2">Step 2 of 2</string>
+
+    <!-- Onboarding Screen 2 -->
+    <string name="onboarding_budget_badge">BASELINE CALIBRATION</string>
+    <string name="onboarding_budget_title">Set Your Daily Boundary</string>
+    <string name="onboarding_budget_subtitle">Choose an intentional daily budget for high-dopamine apps and name the cue that pulls you in most often.</string>
+    <string name="onboarding_budget_label">Daily Attention Budget</string>
+    <string name="onboarding_budget_note">Used to calibrate gentle friction prompts as you approach your limit.</string>
+    <string name="onboarding_trigger_section_title">Primary Impulse Trigger</string>
+    <string name="onboarding_trigger_section_subtitle">Select the pattern you notice most right before reaching for your phone.</string>
+    <string name="onboarding_enter_anchor">Enter Anchor</string>
+    <string name="onboarding_back_cd">Back to introduction</string>
+
+    <!-- Trigger Options -->
+    <string name="trigger_boredom">Boredom &amp; Waiting</string>
+    <string name="trigger_stress">Stress / Avoidance</string>
+    <string name="trigger_habit">Habit Loop</string>
+    <string name="trigger_fomo">FOMO / Notifications</string>
+
+    <!-- Bottom Navigation -->
+    <string name="nav_anchor">Anchor</string>
+    <string name="nav_rhythms">Rhythms</string>
+    <string name="nav_circle">Circle</string>
+    <string name="nav_insights">Insights</string>
+
+    <!-- Anchor Hub -->
+    <string name="anchor_eyebrow">DAILY SANCTUARY</string>
+    <string name="anchor_greeting">Steady mind, %1$s</string>
+    <string name="anchor_focus_streak">Focus Integrity</string>
+    <string name="anchor_clarity_xp">Clarity XP</string>
+    <string name="anchor_streak_shields">Weekly Shields</string>
+    <string name="anchor_budget_remaining">Attention budget remaining</string>
+    <string name="anchor_gateways_title">Impulse Gateways</string>
+    <string name="anchor_gateways_cap">%1$d of %2$d free tier active</string>
+    <string name="anchor_sessions_title">Recent Focus Sessions</string>
+    <string name="anchor_start_session">Start 25m Anchor</string>
+    <string name="anchor_end_session">Complete Session</string>
+    <string name="anchor_log_trigger">Log an Impulse</string>
+    <string name="anchor_quick_log_title">Name the urge before acting</string>
+    <string name="anchor_theme_toggle_cd">Toggle light or dark appearance</string>
+
+    <!-- Placeholder Tabs -->
+    <string name="rhythms_eyebrow">CIRCADIAN BOUNDARIES</string>
+    <string name="rhythms_title">Attention Rhythms</string>
+    <string name="rhythms_subtitle">Scheduled Ulysses Pacts aligned with your natural energy peaks are coming here next.</string>
+    <string name="circle_eyebrow">SHARED ACCOUNTABILITY</string>
+    <string name="circle_title">Anchor Circle</string>
+    <string name="circle_subtitle">Quiet mutual accountability with trusted peers, free from public feeds or noisy leaderboards.</string>
+    <string name="insights_eyebrow">BEHAVIORAL TELEMETRY</string>
+    <string name="insights_title">Mindful Insights</string>
+    <string name="insights_subtitle">Weekly dopamine-loop trends, trigger heatmaps, and reclaimed hours will surface here.</string>
+    <string name="placeholder_seeded_note">Local database ready · %1$d records seeded</string>
+    <string name="emblem_cd">Anchor minimalist emblem</string>
+    <string name="hero_art_cd">Balanced stones and eucalyptus botanical illustration</string>
+    <string name="rhythms_art_cd">Serene circadian arch over sandstone hills</string>
+    <string name="accessibility_service_label">Anchor Focus Interception</string>
+    <string name="accessibility_service_description">Detects when you open a distracting app during an active Ulysses Pact, Attention Rhythm, or Impulse Gateway so Anchor can show a mindful breathing pause. Anchor does not read screen content.</string>
+</resources>
