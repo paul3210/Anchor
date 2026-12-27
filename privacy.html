@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy Policy — Anchor</title>
+  <style>
+    body { font-family: Georgia, serif; background: #F8F6F1; color: #14181B; max-width: 720px; margin: 40px auto; padding: 0 20px; line-height: 1.7; }
+    h1, h2 { color: #2D6A5B; }
+    .card { background: #EFECE6; padding: 20px; border-radius: 12px; border-left: 4px solid #2D6A5B; }
+  </style>
+</head>
+<body>
+  <h1>Privacy Policy for Anchor</h1>
+  <p><strong>Effective Date:</strong> December 27, 2026</p>
+  <div class="card">
+    <strong>Core Privacy Guarantee:</strong> Anchor processes all focus timers, app blocklists, screen-time insights, and mindful intentions 100% locally on your device. We do not collect, transmit, or sell your personal data.
+  </div>
+
+  <h2>1. AccessibilityService API Disclosure</h2>
+  <p>Anchor uses the Android <code>AccessibilityService</code> API solely to detect the package name of the foreground application when an Attention Rhythm, Ulysses Pact, or Impulse Gateway is active, allowing Anchor to display a mindful breathing overlay over user-selected distracting apps.</p>
+  <ul>
+    <li>Anchor <strong>does not</strong> read screen content, messages, passwords, or keystrokes (<code>canRetrieveWindowContent</code> is disabled).</li>
+    <li>Anchor <strong>does not</strong> record audio, capture screenshots, or change system settings without your explicit action.</li>
+    <li>No foreground app history or usage telemetry ever leaves your device.</li>
+  </ul>
+
+  <h2>2. Display Over Other Apps (Overlay Permission)</h2>
+  <p>Anchor uses the <code>SYSTEM_ALERT_WINDOW</code> permission exclusively to render full-screen focus lock overlays and breathing pacers when you open a restricted app during an active focus boundary.</p>
+
+  <h2>3. Usage Access &amp; Notification Listener (Optional)</h2>
+  <p>If granted by you, <code>PACKAGE_USAGE_STATS</code> calculates daily screen-time and pickup metrics locally on your device, and <code>NotificationListenerService</code> temporarily suppresses notifications only from your selected distracting apps during active focus sessions. Notification contents are never read, stored, or transmitted.</p>
+
+  <h2>4. Local Data Storage &amp; Deletion</h2>
+  <p>All preferences, schedules, streaks, and intentions are stored locally via Android <code>SharedPreferences</code>. You can clear all app data at any time in Android Settings or by uninstalling Anchor.</p>
+
+  <h2>5. Contact</h2>
+  <p>For privacy questions or support, contact: <strong>paulaina71@gmail.com</strong></p>
+</body>
+</html>
