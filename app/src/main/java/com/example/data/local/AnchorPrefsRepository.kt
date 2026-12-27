@@ -88,6 +88,17 @@ data class FocusSessionRecord(
     val completedAtMs: Long,
 )
 
+data class CalmDigestAppCount(
+    val appName: String,
+    val count: Int,
+)
+
+data class CalmDigestSummary(
+    val totalHeldCount: Int,
+    val appCounts: List<CalmDigestAppCount>,
+    val summaryText: String,
+)
+
 data class AttentionRhythmItem(
     val id: String,
     val title: String,
@@ -109,8 +120,8 @@ data class AttentionRhythmItem(
 
     val daysLabel: String
         get() = when {
-            daysActive.size == 7 -> "Everyday"
-            daysActive == setOf(0, 1, 2, 3, 4) -> "Weekdays"
+            daysActive.size == 7 -> "Daily"
+            daysActive == setOf(0, 1, 2, 3, 4) -> "Mon\u2013Fri"
             daysActive == setOf(5, 6) -> "Weekends"
             daysActive.isEmpty() -> "No days"
             else -> {
@@ -397,8 +408,9 @@ data class AnchorInteractiveState(
  */
 class AnchorPrefsRepository(context: Context) {
 
+    private val appContext = context.applicationContext
     private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private val _state = MutableStateFlow(loadFromPrefs())
     val state: StateFlow<AnchorInteractiveState> = _state.asStateFlow()
@@ -572,6 +584,13 @@ class AnchorPrefsRepository(context: Context) {
 
     fun isDarkThemeSnapshot(): Boolean = prefs.getBoolean(KEY_IS_DARK_THEME, false)
 
+    fun recordAccessibilityDisclosureAccepted() {
+        prefs.edit().putBoolean(KEY_ACCESSIBILITY_DISCLOSURE_ACCEPTED, true).commit()
+    }
+
+    fun isAccessibilityDisclosureAccepted(): Boolean =
+        prefs.getBoolean(KEY_ACCESSIBILITY_DISCLOSURE_ACCEPTED, false)
+
     fun syncActiveTimer(
         isRunning: Boolean,
         isPaused: Boolean,
@@ -625,6 +644,12 @@ class AnchorPrefsRepository(context: Context) {
         } else {
             prefs.getInt(KEY_TIMER_PAUSED_REMAINING_SEC, 0).coerceAtLeast(0)
         }
+    }
+
+    fun isFocusTimerRunningNow(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val running = prefs.getBoolean(KEY_TIMER_RUNNING, false)
+        val isBreak = prefs.getBoolean(KEY_TIMER_IS_BREAK, false)
+        return running && !isBreak && remainingTimerSecondsNow(nowMs) > 0
     }
 
     fun isUlyssesPactTimerActiveNow(nowMs: Long = System.currentTimeMillis()): Boolean {
@@ -758,6 +783,90 @@ class AnchorPrefsRepository(context: Context) {
     private fun dailyOpensPrefKey(packageOrGatewayKey: String, nowMs: Long): String {
         val cleanKey = packageOrGatewayKey.trim().ifBlank { "default" }
         return "${KEY_DAILY_OPENS_PREFIX}${cleanKey}_${todayDateKey(nowMs)}"
+    }
+
+    fun incrementHeldNotificationCount(packageName: String): Int {
+        val cleanPkg = packageName.trim()
+        if (cleanPkg.isEmpty()) return 0
+        val key = "$KEY_HELD_NOTIF_PREFIX$cleanPkg"
+        val next = prefs.getInt(key, 0).coerceAtLeast(0) + 1
+        prefs.edit().putInt(key, next).apply()
+        return next
+    }
+
+    fun consumeHeldNotificationDigest(): CalmDigestSummary? {
+        val heldEntries = prefs.all.entries.mapNotNull { (key, value) ->
+            if (!key.startsWith(KEY_HELD_NOTIF_PREFIX)) return@mapNotNull null
+            val pkg = key.removePrefix(KEY_HELD_NOTIF_PREFIX)
+            val count = (value as? Number)?.toInt()?.coerceAtLeast(0) ?: 0
+            key to (pkg to count)
+        }
+        if (heldEntries.isEmpty()) return null
+
+        val editor = prefs.edit()
+        heldEntries.forEach { (key, _) ->
+            editor.putInt(key, 0)
+        }
+        editor.apply()
+
+        val nonZero = heldEntries.map { it.second }.filter { (_, count) -> count > 0 }
+        if (nonZero.isEmpty()) return null
+
+        val mergedByApp = linkedMapOf<String, Int>()
+        nonZero.forEach { (pkg, count) ->
+            val appName = resolveFriendlyAppName(pkg)
+            mergedByApp[appName] = (mergedByApp[appName] ?: 0) + count
+        }
+
+        val sortedCounts = mergedByApp.entries
+            .map { CalmDigestAppCount(appName = it.key, count = it.value) }
+            .sortedByDescending { it.count }
+        val totalCount = sortedCounts.sumOf { it.count }
+        if (totalCount <= 0) return null
+
+        val notifWord = if (totalCount == 1) "notification" else "notifications"
+        val appsPhrase = formatAppListPhrase(sortedCounts.map { it.appName })
+        val summaryText = "Calm Digest • Anchor held $totalCount $notifWord from $appsPhrase while you focused"
+
+        return CalmDigestSummary(
+            totalHeldCount = totalCount,
+            appCounts = sortedCounts,
+            summaryText = summaryText,
+        )
+    }
+
+    private fun resolveFriendlyAppName(packageName: String): String {
+        val matchedGateway = findGatewayForApp(packageName, "")
+        if (matchedGateway != null && matchedGateway.appName.isNotBlank()) {
+            return matchedGateway.appName
+        }
+        val pmLabel = runCatching {
+            val info = appContext.packageManager.getApplicationInfo(packageName, 0)
+            appContext.packageManager.getApplicationLabel(info).toString().trim()
+        }.getOrNull()
+        if (!pmLabel.isNullOrBlank()) return pmLabel
+
+        val lower = packageName.lowercase()
+        return when {
+            lower.contains("instagram") -> "Instagram"
+            lower.contains("youtube") -> "YouTube"
+            lower.contains("musically") || lower.contains("tiktok") -> "TikTok"
+            lower.contains("twitter") || lower == "com.twitter.android" -> "X / Twitter"
+            lower.contains("reddit") -> "Reddit"
+            else -> packageName.substringAfterLast('.')
+                .replaceFirstChar { it.uppercase() }
+                .ifBlank { packageName }
+        }
+    }
+
+    private fun formatAppListPhrase(appNames: List<String>): String {
+        return when (appNames.size) {
+            0 -> "selected apps"
+            1 -> appNames[0]
+            2 -> "${appNames[0]} and ${appNames[1]}"
+            3 -> "${appNames[0]}, ${appNames[1]}, and ${appNames[2]}"
+            else -> "${appNames[0]}, ${appNames[1]}, and ${appNames.size - 2} more"
+        }
     }
 
     fun findGatewayForApp(packageName: String, appLabel: String): ImpulseGatewayItem? {
@@ -1279,6 +1388,7 @@ class AnchorPrefsRepository(context: Context) {
         private const val KEY_PASS_INTENTIONS_JSON = "package_pass_intentions_json"
         private const val KEY_LAST_MINDFUL_INTENTION = "last_mindful_pass_intention"
         private const val KEY_DAILY_OPENS_PREFIX = "daily_opens_"
+        private const val KEY_HELD_NOTIF_PREFIX = "held_notif_count_"
         private const val MANDATORY_COOLDOWN_MINUTES = 15
         private const val KEY_GUEST_FOCUS_ID = "guest_focus_id"
         private const val KEY_DISPLAY_NAME = "profile_display_name"
@@ -1286,5 +1396,6 @@ class AnchorPrefsRepository(context: Context) {
         private const val KEY_LINKED_GOOGLE_NAME = "linked_google_name"
         private const val KEY_LINKED_GOOGLE_EMAIL = "linked_google_email"
         private const val KEY_PARTNER_INVITE_COUNT = "partner_invite_count"
+        private const val KEY_ACCESSIBILITY_DISCLOSURE_ACCEPTED = "accessibility_disclosure_accepted"
     }
 }

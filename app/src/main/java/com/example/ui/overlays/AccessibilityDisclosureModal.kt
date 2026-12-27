@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -51,11 +52,11 @@ import com.example.ui.theme.AnchorTheme
  */
 @Composable
 fun AccessibilityDisclosureModal(
-    onAgreeAndEnable: () -> Unit,
-    onNotNow: () -> Unit,
+    onAgreeAndOpenSettings: () -> Unit,
+    onDecline: () -> Unit,
 ) {
     Dialog(
-        onDismissRequest = onNotNow,
+        onDismissRequest = onDecline,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false,
@@ -89,7 +90,7 @@ fun AccessibilityDisclosureModal(
                     )
                     Spacer(modifier = Modifier.height(16.dp))
                     Text(
-                        text = "Accessibility Service Access",
+                        text = "Accessibility Service Disclosure",
                         style = MaterialTheme.typography.displaySmall,
                         color = MaterialTheme.colorScheme.onBackground,
                         textAlign = TextAlign.Center,
@@ -114,7 +115,7 @@ fun AccessibilityDisclosureModal(
                         contentPadding = PaddingValues(20.dp),
                     ) {
                         Text(
-                            text = "Anchor uses Android's Accessibility Service API solely to detect when a selected distracting app opens on your screen so it can display your 6-second breathing pause or Ulysses focus lock. Anchor never reads screen text, messages, passwords, or personal content, and never collects or shares data off your device.",
+                            text = "Anchor uses the Android AccessibilityService API solely to detect the package name of the foreground app when an Attention Rhythm, Ulysses Pact, or Impulse Gateway is active, allowing Anchor to display a mindful breathing overlay over user-selected distracting apps. Anchor does NOT read screen text, passwords, messages, or keystrokes, and no app-usage data ever leaves your device.",
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
@@ -123,17 +124,17 @@ fun AccessibilityDisclosureModal(
                     AnchorCard(contentPadding = PaddingValues(16.dp)) {
                         DisclosureBulletRow(
                             icon = Icons.Outlined.Shield,
-                            text = "App-open detection only (no window content retrieval)",
+                            text = "Foreground package detection only (canRetrieveWindowContent = false)",
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         DisclosureBulletRow(
                             icon = Icons.Outlined.VisibilityOff,
-                            text = "Zero reading of text, messages, passwords, or taps",
+                            text = "Zero reading of screen text, passwords, messages, or keystrokes",
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         DisclosureBulletRow(
                             icon = Icons.Outlined.Lock,
-                            text = "100% on-device processing — nothing leaves your phone",
+                            text = "100% on-device processing — no app-usage data leaves your device",
                         )
                     }
                 }
@@ -145,21 +146,21 @@ fun AccessibilityDisclosureModal(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     AnchorPrimaryButton(
-                        text = "Agree & Enable",
-                        onClick = onAgreeAndEnable,
-                        testTag = "disclosure_agree_enable_button",
+                        text = "Agree & Open Settings",
+                        onClick = onAgreeAndOpenSettings,
+                        testTag = "disclosure_agree_open_settings_button",
                     )
                     OutlinedButton(
-                        onClick = onNotNow,
+                        onClick = onDecline,
                         shape = RoundedCornerShape(100.dp),
                         border = BorderStroke(1.dp, AnchorTheme.extendedColors.hairlineBorder),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("disclosure_not_now_button"),
+                            .heightIn(min = 50.dp)
+                            .testTag("disclosure_decline_button"),
                     ) {
                         Text(
-                            text = "Not Now",
+                            text = "Decline",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurface,
                         )

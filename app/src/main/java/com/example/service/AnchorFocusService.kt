@@ -1,8 +1,6 @@
 package com.example.service
 
 import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
@@ -13,10 +11,13 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.data.local.AnchorPrefsRepository
+import com.example.data.local.UlyssesFrictionLevel
+import com.example.notifications.DoomscrollNotifier
 import com.example.ui.model.formatTimerMmSs
 
 /**
@@ -35,13 +36,14 @@ class AnchorFocusService : Service() {
         override fun run() {
             prefsRepository.reloadFromPrefs()
             val shouldStayAlive = when (activeMode) {
-                MODE_ULYSSES -> prefsRepository.isUlyssesPactTimerActiveNow()
+                MODE_ULYSSES -> prefsRepository.isFocusTimerRunningNow()
                 MODE_RHYTHM -> hasAnyActiveEnabledRhythm()
                 else -> false
             }
 
             if (!shouldStayAlive) {
                 stopForegroundSafely()
+                DoomscrollNotifier.cancelLiveSessionNotification(applicationContext)
                 stopSelf()
                 return
             }
@@ -55,7 +57,7 @@ class AnchorFocusService : Service() {
     override fun onCreate() {
         super.onCreate()
         prefsRepository = AnchorPrefsRepository(applicationContext)
-        ensureChannel()
+        DoomscrollNotifier.ensureChannels(applicationContext)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -63,6 +65,7 @@ class AnchorFocusService : Service() {
         if (action == ACTION_STOP) {
             mainHandler.removeCallbacks(tickRunnable)
             stopForegroundSafely()
+            DoomscrollNotifier.cancelLiveSessionNotification(applicationContext)
             stopSelf()
             return START_NOT_STICKY
         }
@@ -100,6 +103,7 @@ class AnchorFocusService : Service() {
     override fun onDestroy() {
         mainHandler.removeCallbacks(tickRunnable)
         stopForegroundSafely()
+        DoomscrollNotifier.cancelLiveSessionNotification(applicationContext)
         super.onDestroy()
     }
 
@@ -130,24 +134,14 @@ class AnchorFocusService : Service() {
         }
     }
 
-    private fun ensureChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                CHANNEL_NAME,
-                NotificationManager.IMPORTANCE_LOW,
-            ).apply {
-                description = "Calm live timer while a Ulysses Pact or Attention Rhythm is active."
-                setShowBadge(false)
-            }
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.createNotificationChannel(channel)
-        }
-    }
-
     private fun updateNotification() {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        runCatching { nm.notify(NOTIFICATION_ID, buildNotification()) }
+        if (!DoomscrollNotifier.hasNotificationPermission(applicationContext)) return
+        runCatching {
+            NotificationManagerCompat.from(applicationContext).notify(
+                DoomscrollNotifier.LIVE_SESSION_NOTIFICATION_ID,
+                buildNotification(),
+            )
+        }
     }
 
     private fun buildNotification(): Notification {
@@ -159,8 +153,18 @@ class AnchorFocusService : Service() {
 
         val (title, body) = if (activeMode == MODE_ULYSSES) {
             val remSec = prefsRepository.remainingTimerSecondsNow()
-            "Ulysses Pact active · ${formatTimerMmSs(remSec)}" to
-                "Holding your focus boundary until the countdown finishes."
+            val state = prefsRepository.state.value
+            val modeLabel = if (state.ulyssesPactEnabled) {
+                when (state.ulyssesFrictionLevel) {
+                    UlyssesFrictionLevel.MINDFUL -> "Mindful Pact"
+                    UlyssesFrictionLevel.STRICT -> "Strict Pact"
+                    UlyssesFrictionLevel.IRONCLAD -> "Ironclad Pact"
+                }
+            } else {
+                "Standard Focus"
+            }
+            "Anchor Active • $modeLabel" to
+                "${formatTimerMmSs(remSec)} remaining · Tap to return to Anchor"
         } else {
             val active = prefsRepository.state.value.rhythms.firstOrNull { rhythm ->
                 rhythm.isEnabled && prefsRepository.findActiveRhythmForApp(
@@ -171,14 +175,14 @@ class AnchorFocusService : Service() {
             val remSec = active?.let { prefsRepository.remainingRhythmSeconds(it) } ?: 0
             val label = active?.title ?: rhythmTitle
             if (remSec > 0) {
-                "$label active · ${formatTimerMmSs(remSec)}" to
-                    "Scheduled distraction boundary is currently active."
+                "Anchor Active • $label" to
+                    "${formatTimerMmSs(remSec)} remaining · Scheduled boundary active"
             } else {
-                "$label active" to "Scheduled distraction boundary is currently active."
+                "Anchor Active • $label" to "Scheduled distraction boundary is currently active."
             }
         }
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        return NotificationCompat.Builder(this, DoomscrollNotifier.LIVE_SESSION_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle(title)
             .setContentText(body)
@@ -192,9 +196,7 @@ class AnchorFocusService : Service() {
     }
 
     companion object {
-        private const val CHANNEL_ID = "anchor_focus_service"
-        private const val CHANNEL_NAME = "Focus Session Timer"
-        private const val NOTIFICATION_ID = 4601
+        private const val NOTIFICATION_ID = DoomscrollNotifier.LIVE_SESSION_NOTIFICATION_ID
 
         private const val ACTION_START_ULYSSES = "com.example.action.START_ULYSSES"
         private const val ACTION_START_RHYTHM = "com.example.action.START_RHYTHM"
@@ -205,6 +207,7 @@ class AnchorFocusService : Service() {
         private const val MODE_RHYTHM = "rhythm"
 
         fun startForUlyssesSession(context: Context) {
+            DoomscrollNotifier.ensureChannels(context.applicationContext)
             val intent = Intent(context, AnchorFocusService::class.java).apply {
                 action = ACTION_START_ULYSSES
             }
@@ -212,6 +215,7 @@ class AnchorFocusService : Service() {
         }
 
         fun startForRhythm(context: Context, title: String) {
+            DoomscrollNotifier.ensureChannels(context.applicationContext)
             val intent = Intent(context, AnchorFocusService::class.java).apply {
                 action = ACTION_START_RHYTHM
                 putExtra(EXTRA_RHYTHM_TITLE, title)
@@ -220,6 +224,7 @@ class AnchorFocusService : Service() {
         }
 
         fun stop(context: Context) {
+            DoomscrollNotifier.cancelLiveSessionNotification(context.applicationContext)
             val intent = Intent(context, AnchorFocusService::class.java).apply {
                 action = ACTION_STOP
             }

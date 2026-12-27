@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Logout
 import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.NotificationsPaused
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -44,6 +45,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -72,6 +74,7 @@ fun ProfileSettingsSheetContent(
     isAccessibilityEnabled: Boolean,
     isOverlayGranted: Boolean,
     hasNotificationPermission: Boolean,
+    isNotificationListenerEnabled: Boolean,
     isBatteryUnrestricted: Boolean,
     detectedManufacturer: DeviceManufacturerGroup?,
     onSaveDisplayName: (String) -> Unit,
@@ -81,6 +84,7 @@ fun ProfileSettingsSheetContent(
     onRequestAccessibility: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
     onRequestNotifications: () -> Unit,
+    onOpenNotificationListenerSettings: () -> Unit,
     onRequestUnrestrictedBattery: () -> Unit,
     onToggleSimulatePro: (Boolean) -> Unit = {},
 ) {
@@ -208,15 +212,25 @@ fun ProfileSettingsSheetContent(
             )
             SettingsPermissionRow(
                 icon = Icons.Outlined.NotificationsActive,
-                title = "Mindful Check-In Alerts",
-                subtitle = if (hasNotificationPermission) {
-                    "Enabled for live timer & 45m check-ins"
-                } else {
-                    "Tap to enable calm notifications"
-                },
+                title = "Focus Alerts & Reminders",
+                subtitle = "Delivers 1-minute pass warnings & check-ins",
                 granted = hasNotificationPermission,
+                ungrantedLabel = "Allow",
                 onClick = onRequestNotifications,
                 testTag = "settings_notifications_row",
+            )
+            HorizontalDivider(
+                color = AnchorTheme.extendedColors.hairlineBorder,
+                modifier = Modifier.padding(vertical = 8.dp),
+            )
+            SettingsPermissionRow(
+                icon = Icons.Outlined.NotificationsPaused,
+                title = "Distraction Notification Silencer",
+                subtitle = "Holds social alerts until your focus block ends",
+                granted = isNotificationListenerEnabled,
+                ungrantedLabel = "Enable",
+                onClick = onOpenNotificationListenerSettings,
+                testTag = "settings_notification_listener_row",
             )
         }
 
@@ -651,12 +665,15 @@ private fun KeepAnchorReliableCard(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp),
                         ) {
                             Text(
                                 text = group.title,
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f, fill = false),
                             )
                             if (isDetected) {
                                 Spacer(modifier = Modifier.width(8.dp))
@@ -668,6 +685,8 @@ private fun KeepAnchorReliableCard(
                                         text = "This device",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onPrimary,
+                                        maxLines = 1,
+                                        softWrap = false,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                                     )
                                 }
@@ -703,6 +722,7 @@ private fun SettingsPermissionRow(
     granted: Boolean,
     onClick: () -> Unit,
     testTag: String,
+    ungrantedLabel: String = "Setup",
 ) {
     Row(
         modifier = Modifier
@@ -747,9 +767,17 @@ private fun SettingsPermissionRow(
             } else {
                 AnchorTheme.extendedColors.alertContainer
             },
+            modifier = if (granted) {
+                Modifier
+            } else {
+                Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(100.dp))
+                    .clickable(onClick = onClick)
+            },
         ) {
             Text(
-                text = if (granted) "On" else "Setup",
+                text = if (granted) "On" else ungrantedLabel,
                 style = MaterialTheme.typography.labelSmall,
                 color = if (granted) {
                     MaterialTheme.colorScheme.onPrimaryContainer

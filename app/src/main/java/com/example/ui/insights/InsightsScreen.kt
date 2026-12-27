@@ -8,9 +8,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -162,7 +164,9 @@ fun InsightsScreen(
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Max),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         DiagnosticCard(
@@ -175,7 +179,9 @@ fun InsightsScreen(
                             } else {
                                 MaterialTheme.colorScheme.primary
                             },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
                         )
                         DiagnosticCard(
                             title = "Fragmentation",
@@ -187,11 +193,15 @@ fun InsightsScreen(
                                 "Moderate" -> AnchorTheme.extendedColors.alertAccent.copy(alpha = 0.85f)
                                 else -> MaterialTheme.colorScheme.primary
                             },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
                         )
                     }
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Max),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         DiagnosticCard(
@@ -200,15 +210,19 @@ fun InsightsScreen(
                             subtitle = "${interactive.impulseResistanceRatePercent}% step-back rate",
                             icon = Icons.Outlined.Shield,
                             accentColor = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
                         )
                         DiagnosticCard(
                             title = "Time Saved",
                             value = formatBudgetDuration(periodTimeSaved),
-                            subtitle = "Focus + resisted opens",
+                            subtitle = "Focus + resisted time",
                             icon = Icons.Outlined.Schedule,
                             accentColor = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
                         )
                     }
                 }
@@ -268,28 +282,40 @@ fun InsightsScreen(
 
 @Composable
 private fun UsageAccessBanner(onGrantClick: () -> Unit) {
-    AnchorCard(contentPadding = PaddingValues(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                imageVector = Icons.Outlined.Lock,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp),
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Text(
-                text = "100% On-Device Screen Time",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
+    AnchorCard(contentPadding = PaddingValues(14.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Lock,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Column {
+                    Text(
+                        text = "Connect Real Screen Time",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "Grant Usage Access for live device screen time & pickups—all data stays private on your phone.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AnchorTheme.extendedColors.mutedText,
+                    )
+                }
+            }
         }
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = "Grant Usage Access to display your real foreground durations, pickups, and app icons. Preview data is shown below until enabled—nothing ever leaves your phone.",
-            style = MaterialTheme.typography.bodySmall,
-            color = AnchorTheme.extendedColors.mutedText,
-        )
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
         Button(
             onClick = onGrantClick,
             shape = RoundedCornerShape(100.dp),
@@ -304,7 +330,7 @@ private fun UsageAccessBanner(onGrantClick: () -> Unit) {
                 .testTag("grant_usage_access_button"),
         ) {
             Text(
-                text = "Enable Usage Access",
+                text = "Grant Access",
                 style = MaterialTheme.typography.labelLarge,
             )
         }
@@ -395,7 +421,7 @@ private fun DiagnosticCard(
             text = title,
             style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
         Spacer(modifier = Modifier.height(2.dp))
@@ -403,7 +429,7 @@ private fun DiagnosticCard(
             text = subtitle,
             style = TabularCaptionStyle,
             color = AnchorTheme.extendedColors.mutedText,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
     }

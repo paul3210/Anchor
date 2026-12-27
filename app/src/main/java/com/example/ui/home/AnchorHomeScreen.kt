@@ -8,9 +8,11 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,8 +28,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Air
@@ -38,6 +42,7 @@ import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.NotificationsPaused
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Psychology
@@ -59,6 +64,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -85,12 +91,18 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.audio.FocusSoundscapeEngine
+import com.example.audio.FocusSoundscapeOption
 import com.example.audio.SoundscapeEngine
+import com.example.data.apps.InstalledAppsHelper
 import com.example.data.local.AnchorInteractiveState
+import com.example.data.local.CalmDigestSummary
 import com.example.data.local.FocusSessionRecord
 import com.example.data.local.ImpulseGatewayItem
 import com.example.data.local.UlyssesFrictionLevel
+import com.example.monetization.findActivity
 import com.example.notifications.DoomscrollNotifier
 import com.example.service.BatteryOptimizationHelper
 import com.example.service.BlockerPermissionHelper
@@ -136,6 +148,7 @@ fun AnchorHomeScreen(
     onSaveDisplayName: (String) -> Unit,
     onContinueWithGoogle: () -> Unit,
     onSignOut: () -> Unit,
+    onAccessibilityDisclosureAccepted: () -> Unit,
     soundscapeEngine: SoundscapeEngine,
     modifier: Modifier = Modifier,
 ) {
@@ -163,6 +176,9 @@ fun AnchorHomeScreen(
     var hasNotificationPermission by remember {
         mutableStateOf(DoomscrollNotifier.hasNotificationPermission(context))
     }
+    var isNotificationListenerEnabled by remember {
+        mutableStateOf(BlockerPermissionHelper.isNotificationListenerEnabled(context))
+    }
     var isBatteryUnrestricted by remember {
         mutableStateOf(BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context))
     }
@@ -173,6 +189,7 @@ fun AnchorHomeScreen(
                 isAccessibilityEnabled = BlockerPermissionHelper.isAccessibilityServiceEnabled(context)
                 isOverlayGranted = BlockerPermissionHelper.isOverlayPermissionGranted(context)
                 hasNotificationPermission = DoomscrollNotifier.hasNotificationPermission(context)
+                isNotificationListenerEnabled = BlockerPermissionHelper.isNotificationListenerEnabled(context)
                 isBatteryUnrestricted = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)
                 onResumeSync()
             }
@@ -184,17 +201,35 @@ fun AnchorHomeScreen(
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        hasNotificationPermission = granted
-        onShowBanner(
-            if (granted) {
-                "Mindful check-in notifications enabled"
+        hasNotificationPermission = granted || DoomscrollNotifier.hasNotificationPermission(context)
+        if (hasNotificationPermission) {
+            onShowBanner("Focus alerts & reminders enabled")
+        } else if (BlockerPermissionHelper.shouldOpenNotificationSettingsInsteadOfPrompt(context.findActivity())) {
+            onShowBanner("Notifications blocked — tap Allow or Enable Alerts to open Notification Settings")
+        } else {
+            onShowBanner("Notifications declined — enable alerts to receive pass warnings & check-ins")
+        }
+    }
+
+    val requestNotificationPermissionOrSettings: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val activity = context.findActivity()
+            if (BlockerPermissionHelper.shouldOpenNotificationSettingsInsteadOfPrompt(activity)) {
+                BlockerPermissionHelper.openNotificationSettings(context)
             } else {
-                "Notifications declined — enable them in system settings to receive 45m check-ins"
-            },
-        )
+                BlockerPermissionHelper.markNotificationPromptShown(context)
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        } else if (!DoomscrollNotifier.hasNotificationPermission(context)) {
+            BlockerPermissionHelper.openNotificationSettings(context)
+        } else {
+            hasNotificationPermission = true
+            onShowBanner("Focus alerts & reminders are ready")
+        }
     }
 
     val interactive = uiState.interactive
+    val activeFocusSoundscape by FocusSoundscapeEngine.activeSoundscape.collectAsStateWithLifecycle()
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -225,7 +260,13 @@ fun AnchorHomeScreen(
                     BlockerPermissionsBanner(
                         accessibilityEnabled = isAccessibilityEnabled,
                         overlayGranted = isOverlayGranted,
-                        onOpenAccessibility = { showAccessibilityDisclosure = true },
+                        onOpenAccessibility = {
+                            if (!isAccessibilityEnabled) {
+                                showAccessibilityDisclosure = true
+                            } else {
+                                BlockerPermissionHelper.openAccessibilitySettings(context)
+                            }
+                        },
                         onOpenOverlay = { BlockerPermissionHelper.openOverlaySettings(context) },
                     )
                 }
@@ -239,6 +280,18 @@ fun AnchorHomeScreen(
                     isCustomSelected = interactive.isCustomPresetSelected,
                     ulyssesPactEnabled = interactive.ulyssesPactEnabled,
                     ulyssesFrictionLevel = interactive.ulyssesFrictionLevel,
+                    isProUnlocked = interactive.isProUnlocked,
+                    activeSoundscape = activeFocusSoundscape,
+                    onSelectSoundscape = { option ->
+                        if (option.isPro && !interactive.isProUnlocked) {
+                            showPaywallSheet = true
+                        } else if (option == FocusSoundscapeOption.OFF) {
+                            FocusSoundscapeEngine.stop()
+                        } else {
+                            soundscapeEngine.stop()
+                            FocusSoundscapeEngine.play(option)
+                        }
+                    },
                     onSelectPreset = onSelectPreset,
                     onOpenCustomDuration = { showCustomDurationDialog = true },
                     onToggleUlyssesPact = onToggleUlyssesPact,
@@ -317,14 +370,7 @@ fun AnchorHomeScreen(
 
                 FocusGuardCard(
                     hasNotificationPermission = hasNotificationPermission,
-                    onEnableNotifications = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        } else {
-                            hasNotificationPermission = DoomscrollNotifier.hasNotificationPermission(context)
-                            onShowBanner("Check-in notifications are ready on this device")
-                        }
-                    },
+                    onEnableNotifications = requestNotificationPermissionOrSettings,
                     onSendTestCheckIn = {
                         val sent = DoomscrollNotifier.sendGentleCheckIn(
                             context = context,
@@ -333,10 +379,8 @@ fun AnchorHomeScreen(
                         )
                         if (sent) {
                             onShowBanner("Sent 45m mindful check-in notification")
-                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         } else {
-                            onShowBanner("Enable notifications in device settings to receive check-ins")
+                            requestNotificationPermissionOrSettings()
                         }
                     },
                     onPreviewUlysses = {
@@ -479,13 +523,19 @@ fun AnchorHomeScreen(
                 }
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                ) {
                     Text(
                         text = "Rest your prefrontal cortex with a soothing ambient reset before returning to your day.",
                         style = MaterialTheme.typography.bodySmall,
                         color = AnchorTheme.extendedColors.mutedText,
                         textAlign = TextAlign.Center,
                     )
+                    uiState.sessionCompletedCalmDigest?.let { calmDigest ->
+                        CalmDigestSummaryCard(digest = calmDigest)
+                    }
                     NeuralSoundscapePlayerCard(
                         isProUnlocked = interactive.isProUnlocked,
                         soundscapeEngine = soundscapeEngine,
@@ -567,6 +617,7 @@ fun AnchorHomeScreen(
                 isAccessibilityEnabled = isAccessibilityEnabled,
                 isOverlayGranted = isOverlayGranted,
                 hasNotificationPermission = hasNotificationPermission,
+                isNotificationListenerEnabled = isNotificationListenerEnabled,
                 isBatteryUnrestricted = isBatteryUnrestricted,
                 detectedManufacturer = remember { BatteryOptimizationHelper.detectManufacturerGroup() },
                 onSaveDisplayName = onSaveDisplayName,
@@ -575,16 +626,16 @@ fun AnchorHomeScreen(
                 onToggleTheme = onToggleTheme,
                 onRequestAccessibility = {
                     showSettingsSheet = false
-                    showAccessibilityDisclosure = true
+                    if (!isAccessibilityEnabled) {
+                        showAccessibilityDisclosure = true
+                    } else {
+                        BlockerPermissionHelper.openAccessibilitySettings(context)
+                    }
                 },
                 onOpenOverlaySettings = { BlockerPermissionHelper.openOverlaySettings(context) },
-                onRequestNotifications = {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                    } else {
-                        hasNotificationPermission = DoomscrollNotifier.hasNotificationPermission(context)
-                        onShowBanner("Check-in notifications are ready on this device")
-                    }
+                onRequestNotifications = requestNotificationPermissionOrSettings,
+                onOpenNotificationListenerSettings = {
+                    BlockerPermissionHelper.openNotificationListenerSettings(context)
                 },
                 onRequestUnrestrictedBattery = {
                     BatteryOptimizationHelper.openIgnoreBatteryOptimizations(context)
@@ -597,11 +648,12 @@ fun AnchorHomeScreen(
     // Standalone Play-Compliant Accessibility Prominent Disclosure Modal
     if (showAccessibilityDisclosure) {
         AccessibilityDisclosureModal(
-            onAgreeAndEnable = {
+            onAgreeAndOpenSettings = {
+                onAccessibilityDisclosureAccepted()
                 showAccessibilityDisclosure = false
                 BlockerPermissionHelper.openAccessibilitySettings(context)
             },
-            onNotNow = {
+            onDecline = {
                 showAccessibilityDisclosure = false
             },
         )
@@ -731,6 +783,9 @@ private fun FocusTimerHeroCard(
     isCustomSelected: Boolean,
     ulyssesPactEnabled: Boolean,
     ulyssesFrictionLevel: UlyssesFrictionLevel,
+    isProUnlocked: Boolean,
+    activeSoundscape: FocusSoundscapeOption,
+    onSelectSoundscape: (FocusSoundscapeOption) -> Unit,
     onSelectPreset: (minutes: Int, isCustom: Boolean) -> Unit,
     onOpenCustomDuration: () -> Unit,
     onToggleUlyssesPact: (Boolean) -> Unit,
@@ -947,6 +1002,14 @@ private fun FocusTimerHeroCard(
 
             Spacer(modifier = Modifier.height(10.dp))
 
+            FocusSoundscapeSelectorRow(
+                activeSoundscape = activeSoundscape,
+                isProUnlocked = isProUnlocked,
+                onSelectSoundscape = onSelectSoundscape,
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
             // Action Buttons (Start Anchor vs Running Pause + Emergency Break)
             if (!timerState.isActive) {
                 Surface(
@@ -1077,6 +1140,117 @@ private fun FocusTimerHeroCard(
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FocusSoundscapeSelectorRow(
+    activeSoundscape: FocusSoundscapeOption,
+    isProUnlocked: Boolean,
+    onSelectSoundscape: (FocusSoundscapeOption) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Outlined.Air,
+                    contentDescription = null,
+                    tint = if (activeSoundscape != FocusSoundscapeOption.OFF) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        AnchorTheme.extendedColors.mutedText
+                    },
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Focus Soundscape",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            Text(
+                text = if (activeSoundscape == FocusSoundscapeOption.OFF) {
+                    "Off-grid audio"
+                } else {
+                    "Playing ${activeSoundscape.displayName}"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = if (activeSoundscape != FocusSoundscapeOption.OFF) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    AnchorTheme.extendedColors.mutedText
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .testTag("home_soundscape_selector_row"),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FocusSoundscapeOption.entries.forEach { option ->
+                val selected = activeSoundscape == option
+                val locked = option.isPro && !isProUnlocked
+                Surface(
+                    shape = RoundedCornerShape(100.dp),
+                    color = when {
+                        selected -> MaterialTheme.colorScheme.primaryContainer
+                        else -> AnchorTheme.extendedColors.cardSubtle
+                    },
+                    border = BorderStroke(
+                        width = if (selected) 1.5.dp else 1.dp,
+                        color = when {
+                            selected -> MaterialTheme.colorScheme.primary
+                            else -> AnchorTheme.extendedColors.hairlineBorder
+                        },
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(100.dp))
+                        .clickable { onSelectSoundscape(option) }
+                        .testTag("soundscape_pill_${option.id}"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (locked) {
+                            Icon(
+                                imageVector = Icons.Outlined.Lock,
+                                contentDescription = "Anchor Pro",
+                                tint = AnchorTheme.extendedColors.alertAccent,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                        Text(
+                            text = option.chipLabel,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = when {
+                                selected -> MaterialTheme.colorScheme.onPrimaryContainer
+                                else -> MaterialTheme.colorScheme.onSurface
+                            },
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
             }
         }
@@ -1466,6 +1640,14 @@ private fun GatewayItemCard(
     onTestPause: () -> Unit,
     onRemove: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val appIcon = remember(gateway.packageName, gateway.appName) {
+        InstalledAppsHelper.loadAppIconBitmap(
+            context = context,
+            packageName = gateway.packageName,
+            appName = gateway.appName,
+        )
+    }
     val ratio = if (gateway.opensLimit > 0) {
         gateway.opensUsed.toFloat() / gateway.opensLimit.toFloat()
     } else {
@@ -1482,23 +1664,72 @@ private fun GatewayItemCard(
         border = BorderStroke(1.dp, AnchorTheme.extendedColors.hairlineBorder),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                if (appIcon != null) {
+                    Image(
+                        bitmap = appIcon,
+                        contentDescription = "${gateway.appName} icon",
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(10.dp)),
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                            .border(
+                                BorderStroke(1.dp, AnchorTheme.extendedColors.hairlineBorder),
+                                RoundedCornerShape(10.dp),
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = gateway.appName.take(1).uppercase(),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(10.dp))
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 6.dp),
+                ) {
+                    Text(
+                        text = gateway.appName,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = gateway.appName,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            text = if (gateway.isLimitReached) {
+                                "${gateway.opensUsed}/${gateway.opensLimit} opens · cap"
+                            } else {
+                                "${gateway.opensUsed}/${gateway.opensLimit} opens today"
+                            },
+                            style = TabularCaptionStyle,
+                            color = if (ratio >= 0.8f) {
+                                AnchorTheme.extendedColors.alertAccent
+                            } else {
+                                AnchorTheme.extendedColors.mutedText
+                            },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
                         if (gateway.hasActivePass()) {
                             Surface(
@@ -1509,7 +1740,9 @@ private fun GatewayItemCard(
                                     text = "5m pass",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                 )
                             }
                         } else if (gateway.hasActiveCooldown()) {
@@ -1521,24 +1754,13 @@ private fun GatewayItemCard(
                                     text = "Cool-down",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = AnchorTheme.extendedColors.onAlertContainer,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                 )
                             }
                         }
                     }
-                    Text(
-                        text = if (gateway.isLimitReached) {
-                            "${gateway.opensUsed}/${gateway.opensLimit} opens · daily cap reached"
-                        } else {
-                            "${gateway.opensUsed}/${gateway.opensLimit} opens today"
-                        },
-                        style = TabularCaptionStyle,
-                        color = if (ratio >= 0.8f) {
-                            AnchorTheme.extendedColors.alertAccent
-                        } else {
-                            AnchorTheme.extendedColors.mutedText
-                        },
-                    )
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1552,20 +1774,22 @@ private fun GatewayItemCard(
                             .testTag("test_pause_${gateway.id}"),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Air,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(14.dp),
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = "Test Pause",
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }
@@ -1628,6 +1852,9 @@ private fun FocusGuardCard(
                 text = "Focus Guard & Check-Ins",
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp),
             )
             Surface(
                 shape = RoundedCornerShape(100.dp),
@@ -1636,15 +1863,26 @@ private fun FocusGuardCard(
                 } else {
                     AnchorTheme.extendedColors.alertContainer
                 },
+                modifier = if (hasNotificationPermission) {
+                    Modifier.testTag("focus_guard_alerts_badge")
+                } else {
+                    Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(100.dp))
+                        .clickable(onClick = onEnableNotifications)
+                        .testTag("focus_guard_alerts_badge")
+                },
             ) {
                 Text(
-                    text = if (hasNotificationPermission) "Alerts Ready" else "Setup Needed",
+                    text = if (hasNotificationPermission) "Alerts Ready" else "Enable Alerts",
                     style = MaterialTheme.typography.labelSmall,
                     color = if (hasNotificationPermission) {
                         MaterialTheme.colorScheme.onPrimaryContainer
                     } else {
                         AnchorTheme.extendedColors.onAlertContainer
                     },
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                 )
             }
@@ -1981,6 +2219,71 @@ private fun RecentSessionsCard(
                             style = TabularCaptionStyle,
                             color = MaterialTheme.colorScheme.primary,
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CalmDigestSummaryCard(
+    digest: CalmDigestSummary,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("session_complete_calm_digest_card"),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.NotificationsPaused,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = "Post-Session Calm Digest",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            Text(
+                text = digest.summaryText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            if (digest.appCounts.isNotEmpty()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                ) {
+                    digest.appCounts.take(3).forEach { appCount ->
+                        Surface(
+                            shape = RoundedCornerShape(100.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, AnchorTheme.extendedColors.hairlineBorder),
+                        ) {
+                            Text(
+                                text = "${appCount.appName} · ${appCount.count}",
+                                style = TabularCaptionStyle,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                            )
+                        }
                     }
                 }
             }

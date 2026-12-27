@@ -23,9 +23,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Remove
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.WorkspacePremium
 import androidx.compose.material3.AlertDialog
@@ -392,25 +394,60 @@ fun AddGatewayDialog(
                         name = it
                         selectedPkg = ""
                     },
-                    label = { Text("App name or filter") },
+                    label = { Text("Search installed apps") },
+                    placeholder = { Text("Filter by app name or package...") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = null,
+                            tint = AnchorTheme.extendedColors.mutedText,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                    trailingIcon = {
+                        if (name.isNotEmpty()) {
+                            IconButton(
+                                onClick = {
+                                    name = ""
+                                    selectedPkg = ""
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Clear search",
+                                    tint = AnchorTheme.extendedColors.mutedText,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = MaterialTheme.colorScheme.primary,
                         unfocusedBorderColor = AnchorTheme.extendedColors.hairlineBorder,
                     ),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("add_gateway_search_input"),
                 )
 
                 val filtered = remember(installedApps, name) {
-                    if (name.isBlank()) installedApps.take(6)
-                    else installedApps.filter { it.appLabel.contains(name, ignoreCase = true) }.take(6)
+                    val q = name.trim()
+                    if (q.isEmpty()) {
+                        installedApps.take(15)
+                    } else {
+                        installedApps.filter {
+                            it.appLabel.contains(q, ignoreCase = true) ||
+                                it.packageName.contains(q, ignoreCase = true)
+                        }.take(15)
+                    }
                 }
 
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 170.dp)
+                        .heightIn(max = 200.dp)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -443,22 +480,22 @@ fun AddGatewayDialog(
                                 if (app.icon != null) {
                                     androidx.compose.foundation.Image(
                                         bitmap = app.icon,
-                                        contentDescription = app.appLabel,
+                                        contentDescription = "${app.appLabel} icon",
                                         modifier = Modifier
-                                            .size(28.dp)
-                                            .clip(RoundedCornerShape(7.dp)),
+                                            .size(36.dp)
+                                            .clip(RoundedCornerShape(9.dp)),
                                     )
                                 } else {
                                     Box(
                                         modifier = Modifier
-                                            .size(28.dp)
-                                            .clip(RoundedCornerShape(7.dp))
+                                            .size(36.dp)
+                                            .clip(RoundedCornerShape(9.dp))
                                             .background(MaterialTheme.colorScheme.primaryContainer),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Text(
                                             text = app.appLabel.take(1).uppercase(),
-                                            style = MaterialTheme.typography.labelMedium,
+                                            style = MaterialTheme.typography.titleSmall,
                                             color = MaterialTheme.colorScheme.primary,
                                         )
                                     }
@@ -469,6 +506,7 @@ fun AddGatewayDialog(
                                         text = app.appLabel,
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
                                     )
                                     Text(
                                         text = app.packageName,

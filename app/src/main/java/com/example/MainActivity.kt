@@ -19,9 +19,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.audio.FocusSoundscapeEngine
 import com.example.data.local.ThemeMode
 import com.example.data.local.UlyssesFrictionLevel
 import com.example.di.AnchorAppContainer
+import com.example.notifications.DoomscrollNotifier
 import com.example.service.AnchorFocusService
 import com.example.ui.AnchorViewModel
 import com.example.ui.components.AnchorEmblem
@@ -38,6 +40,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
+        DoomscrollNotifier.ensureChannels(applicationContext)
         appContainer = AnchorAppContainer(applicationContext)
         appContainer.billingManager.startConnection()
 
@@ -55,6 +58,14 @@ class MainActivity : ComponentActivity() {
                         },
                         onStopFocusService = {
                             AnchorFocusService.stop(applicationContext)
+                        },
+                        onSessionCompletedNotification = { durationMinutes, wasUlyssesPact ->
+                            DoomscrollNotifier.sendSessionCompleteAlert(
+                                context = applicationContext,
+                                durationMinutes = durationMinutes,
+                                xpAwarded = 25,
+                                wasUlyssesPact = wasUlyssesPact,
+                            )
                         },
                     )
                 },
@@ -114,6 +125,7 @@ class MainActivity : ComponentActivity() {
                                     onToggleUlyssesPact = viewModel::setUlyssesPactEnabled,
                                     onSelectUlyssesFrictionLevel = viewModel::setUlyssesFrictionLevel,
                                     onStartOrResumeTimer = viewModel::startOrResumeTimer,
+                                    onStartRoomFocusSession = viewModel::startFocusSessionForDuration,
                                     onPauseTimer = viewModel::pauseTimer,
                                     onEmergencyBreak = viewModel::emergencyBreakTimer,
                                     onResistImpulse = viewModel::resistImpulse,
@@ -135,6 +147,7 @@ class MainActivity : ComponentActivity() {
                                     onContinueWithGoogle = viewModel::linkWithGoogle,
                                     onSignOut = viewModel::signOutGoogleAccount,
                                     onPartnerInviteSent = viewModel::recordPartnerInviteSent,
+                                    onAccessibilityDisclosureAccepted = viewModel::recordAccessibilityDisclosureAccepted,
                                     soundscapeEngine = appContainer.soundscapeEngine,
                                     onDismissBanner = viewModel::dismissBanner,
                                 )
@@ -179,6 +192,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        FocusSoundscapeEngine.stop()
         if (::appContainer.isInitialized) {
             appContainer.soundscapeEngine.stop()
             appContainer.billingManager.endConnection()

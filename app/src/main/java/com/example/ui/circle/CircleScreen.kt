@@ -73,8 +73,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.audio.FocusSoundscapeEngine
+import com.example.audio.FocusSoundscapeOption
+import com.example.audio.SoundscapeEngine
 import com.example.data.local.AnchorInteractiveState
 import com.example.data.local.ConsistencyTier
+import com.example.ui.AnchorTimerState
 import com.example.ui.components.AnchorCard
 import com.example.ui.components.AnchorPrimaryButton
 import com.example.ui.components.EditorialBadge
@@ -90,6 +95,9 @@ import kotlinx.coroutines.delay
 @Composable
 fun CircleScreen(
     interactive: AnchorInteractiveState,
+    timerState: AnchorTimerState,
+    soundscapeEngine: SoundscapeEngine,
+    onJoinRoomFocus: (Int) -> Unit,
     onSetProUnlocked: (Boolean) -> Unit,
     onPartnerInviteSent: () -> Unit,
     onShowBanner: (String) -> Unit,
@@ -98,6 +106,7 @@ fun CircleScreen(
     val context = LocalContext.current
     var activeRoom by remember { mutableStateOf<SilentFocusRoom?>(null) }
     var showPaywallSheet by remember { mutableStateOf(false) }
+    val activeSoundscape by FocusSoundscapeEngine.activeSoundscape.collectAsStateWithLifecycle()
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -154,7 +163,12 @@ fun CircleScreen(
             items(SilentFocusRoom.curatedRooms, key = { it.id }) { room ->
                 SilentFocusRoomCard(
                     room = room,
-                    onJoin = { activeRoom = room },
+                    onJoin = {
+                        soundscapeEngine.stop()
+                        onJoinRoomFocus(room.durationMinutes)
+                        FocusSoundscapeEngine.play(room.defaultSoundscape)
+                        activeRoom = room
+                    },
                 )
             }
 
@@ -198,6 +212,16 @@ fun CircleScreen(
         SilentRoomOverlayModal(
             room = room,
             userDisplayName = interactive.displayName,
+            timerState = timerState,
+            activeSoundscape = activeSoundscape,
+            onToggleAudio = {
+                if (activeSoundscape == FocusSoundscapeOption.OFF) {
+                    soundscapeEngine.stop()
+                    FocusSoundscapeEngine.play(room.defaultSoundscape)
+                } else {
+                    FocusSoundscapeEngine.stop()
+                }
+            },
             onLeave = { activeRoom = null },
         )
     }
@@ -284,7 +308,18 @@ private fun ConsistencyTierCard(
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Text(
+            text = "${streakDays}d streak \u2022 $clarityXp Clarity XP",
+            style = TabularCaptionStyle,
+            color = AnchorTheme.extendedColors.mutedText,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
 
         Box(
             modifier = Modifier
@@ -302,28 +337,21 @@ private fun ConsistencyTierCard(
             )
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
-        Row(
+        Text(
+            text = if (nextTier != null) {
+                "${(nextTier.minScore - score).coerceAtLeast(0)} pts to ${nextTier.title}"
+            } else {
+                "Highest tier reached"
+            },
+            style = TabularCaptionStyle,
+            color = MaterialTheme.colorScheme.primary,
+            textAlign = TextAlign.End,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "${streakDays}d streak · $clarityXp Clarity XP",
-                style = TabularCaptionStyle,
-                color = AnchorTheme.extendedColors.mutedText,
-            )
-            Text(
-                text = if (nextTier != null) {
-                    "${(nextTier.minScore - score).coerceAtLeast(0)} pts to ${nextTier.title}"
-                } else {
-                    "Highest tier reached"
-                },
-                style = TabularCaptionStyle,
-                color = MaterialTheme.colorScheme.primary,
-            )
-        }
+        )
 
         Spacer(modifier = Modifier.height(12.dp))
         HorizontalDivider(color = AnchorTheme.extendedColors.hairlineBorder)
@@ -409,7 +437,10 @@ private fun SilentFocusRoomCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f),
+            ) {
                 Icon(
                     imageVector = Icons.Outlined.Timer,
                     contentDescription = null,
@@ -418,9 +449,11 @@ private fun SilentFocusRoomCard(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "${room.activeCount} focusing silently • ${room.durationMinutes}m block",
+                    text = "${room.activeCount} focusing silently • ${room.durationMinutes}m • ${room.defaultSoundscape.displayName}",
                     style = TabularCaptionStyle,
                     color = AnchorTheme.extendedColors.mutedText,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -440,21 +473,28 @@ private fun SilentFocusRoomCard(
 private fun SilentRoomOverlayModal(
     room: SilentFocusRoom,
     userDisplayName: String,
+    timerState: AnchorTimerState,
+    activeSoundscape: FocusSoundscapeOption,
+    onToggleAudio: () -> Unit,
     onLeave: () -> Unit,
 ) {
     BackHandler { onLeave() }
 
     val totalSeconds = room.durationMinutes * 60
-    var remainingSeconds by remember(room.id) { mutableIntStateOf(totalSeconds - 180) }
+    val useSyncedTimer = timerState.isActive && timerState.totalSeconds == totalSeconds
+    var localRemainingSeconds by remember(room.id) { mutableIntStateOf(totalSeconds) }
     var selectedIntention by remember { mutableStateOf("Writing") }
 
-    LaunchedEffect(room.id) {
-        while (remainingSeconds > 0) {
-            delay(1_000L)
-            remainingSeconds = (remainingSeconds - 1).coerceAtLeast(0)
+    LaunchedEffect(room.id, useSyncedTimer) {
+        if (!useSyncedTimer) {
+            while (localRemainingSeconds > 0) {
+                delay(1_000L)
+                localRemainingSeconds = (localRemainingSeconds - 1).coerceAtLeast(0)
+            }
         }
     }
 
+    val remainingSeconds = if (useSyncedTimer) timerState.remainingSeconds else localRemainingSeconds
     val progress = ((totalSeconds - remainingSeconds).toFloat() / totalSeconds.toFloat()).coerceIn(0f, 1f)
     val trackColor = AnchorTheme.extendedColors.hairlineBorder
     val arcColor = MaterialTheme.colorScheme.primary
@@ -549,7 +589,50 @@ private fun SilentRoomOverlayModal(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(22.dp))
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Surface(
+                    shape = RoundedCornerShape(100.dp),
+                    color = if (activeSoundscape != FocusSoundscapeOption.OFF) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        AnchorTheme.extendedColors.cardSubtle
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (activeSoundscape != FocusSoundscapeOption.OFF) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                        } else {
+                            AnchorTheme.extendedColors.hairlineBorder
+                        },
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(100.dp))
+                        .clickable(onClick = onToggleAudio)
+                        .testTag("silent_room_soundscape_toggle"),
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    ) {
+                        Text(
+                            text = if (activeSoundscape != FocusSoundscapeOption.OFF) {
+                                "Ambient Audio: ${activeSoundscape.displayName} • Tap to mute"
+                            } else {
+                                "Ambient Audio Muted • Tap to play ${room.defaultSoundscape.displayName}"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (activeSoundscape != FocusSoundscapeOption.OFF) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                AnchorTheme.extendedColors.mutedText
+                            },
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(18.dp))
 
                 // Your intention selector
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -732,8 +815,7 @@ private fun PersonalAccountabilityPactCard(
                     text = "Personal Accountability Pact",
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    maxLines = 2,
                 )
             }
         }

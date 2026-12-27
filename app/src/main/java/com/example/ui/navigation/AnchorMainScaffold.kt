@@ -77,6 +77,7 @@ fun AnchorMainScaffold(
     onToggleUlyssesPact: (Boolean) -> Unit,
     onSelectUlyssesFrictionLevel: (UlyssesFrictionLevel) -> Unit,
     onStartOrResumeTimer: () -> Unit,
+    onStartRoomFocusSession: (Int) -> Unit,
     onPauseTimer: () -> Unit,
     onEmergencyBreak: () -> Unit,
     onResistImpulse: (triggerTag: String, gatewayId: String?) -> Unit,
@@ -98,6 +99,7 @@ fun AnchorMainScaffold(
     onContinueWithGoogle: () -> Unit,
     onSignOut: () -> Unit,
     onPartnerInviteSent: () -> Unit,
+    onAccessibilityDisclosureAccepted: () -> Unit,
     soundscapeEngine: SoundscapeEngine,
     onDismissBanner: () -> Unit,
 ) {
@@ -183,6 +185,7 @@ fun AnchorMainScaffold(
                             onSaveDisplayName = onSaveDisplayName,
                             onContinueWithGoogle = onContinueWithGoogle,
                             onSignOut = onSignOut,
+                            onAccessibilityDisclosureAccepted = onAccessibilityDisclosureAccepted,
                             soundscapeEngine = soundscapeEngine,
                         )
                     }
@@ -201,6 +204,9 @@ fun AnchorMainScaffold(
                     composable(AnchorDestination.CIRCLE.route) {
                         CircleScreen(
                             interactive = uiState.interactive,
+                            timerState = uiState.timerState,
+                            soundscapeEngine = soundscapeEngine,
+                            onJoinRoomFocus = onStartRoomFocusSession,
                             onSetProUnlocked = onSetProUnlocked,
                             onPartnerInviteSent = onPartnerInviteSent,
                             onShowBanner = onShowBanner,

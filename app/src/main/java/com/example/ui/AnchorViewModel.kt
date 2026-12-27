@@ -3,12 +3,14 @@ package com.example.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.audio.FocusSoundscapeEngine
 import com.example.data.auth.AuthRepository
 import com.example.data.auth.SimulatedGoogleAuthRepository
 import com.example.data.local.AnchorInteractiveState
 import com.example.data.local.AnchorPrefsRepository
 import com.example.data.local.AnchorUserPreferences
 import com.example.data.local.AttentionRhythmItem
+import com.example.data.local.CalmDigestSummary
 import com.example.data.local.PsychologyBlueprint
 import com.example.data.local.ThemeMode
 import com.example.data.local.UlyssesFrictionLevel
@@ -44,6 +46,7 @@ data class AnchorUiState(
     val triggerLogs: List<TriggerLogEntity> = emptyList(),
     val timerState: AnchorTimerState = AnchorTimerState(),
     val sessionCompletedDurationMinutes: Int? = null,
+    val sessionCompletedCalmDigest: CalmDigestSummary? = null,
     val bannerMessage: String? = null,
 ) {
     val remainingBudgetMinutes: Int
@@ -66,6 +69,7 @@ class AnchorViewModel(
     private val onStartUlyssesService: () -> Unit = {},
     private val onStartRhythmService: (String) -> Unit = {},
     private val onStopFocusService: () -> Unit = {},
+    private val onSessionCompletedNotification: (durationMinutes: Int, wasUlyssesPact: Boolean) -> Unit = { _, _ -> },
 ) : ViewModel() {
 
     private val initialPreset = prefsRepository.state.value.selectedPresetMinutes
@@ -77,6 +81,7 @@ class AnchorViewModel(
     )
     private val bannerMessage = MutableStateFlow<String?>(null)
     private val sessionCompletedMinutes = MutableStateFlow<Int?>(null)
+    private val sessionCompletedCalmDigest = MutableStateFlow<CalmDigestSummary?>(null)
     private val _activeOverlay = MutableStateFlow<ActiveInterceptionOverlay?>(null)
     val activeOverlay: StateFlow<ActiveInterceptionOverlay?> = _activeOverlay
     private val _isAuthBusy = MutableStateFlow(false)
@@ -95,8 +100,14 @@ class AnchorViewModel(
         repository.userPreferences,
         prefsRepository.state,
         repository.attentionRhythms,
-        combine(sessionCompletedMinutes, timerState, bannerMessage, isSeeded) { completed, timer, banner, seeded ->
-            MetaUiState(completed, timer, banner, seeded)
+        combine(
+            sessionCompletedMinutes,
+            sessionCompletedCalmDigest,
+            timerState,
+            bannerMessage,
+            isSeeded,
+        ) { completed, calmDigest, timer, banner, seeded ->
+            MetaUiState(completed, calmDigest, timer, banner, seeded)
         },
     ) { prefs, interactive, rhythms, meta ->
         AnchorUiState(
@@ -106,6 +117,7 @@ class AnchorViewModel(
             attentionRhythms = rhythms,
             timerState = meta.timer,
             sessionCompletedDurationMinutes = meta.completedMinutes,
+            sessionCompletedCalmDigest = meta.calmDigest,
             bannerMessage = meta.banner,
         )
     }.stateIn(
@@ -116,6 +128,7 @@ class AnchorViewModel(
 
     private data class MetaUiState(
         val completedMinutes: Int?,
+        val calmDigest: CalmDigestSummary?,
         val timer: AnchorTimerState,
         val banner: String?,
         val seeded: Boolean,
@@ -178,9 +191,39 @@ class AnchorViewModel(
             totalSeconds = total,
             remainingSeconds = startingSeconds,
         )
-        if (prefsRepository.state.value.ulyssesPactEnabled) {
-            onStartUlyssesService()
+        onStartUlyssesService()
+        timerJob?.cancel()
+        timerJob = viewModelScope.launch {
+            while (timerState.value.remainingSeconds > 0 && timerState.value.isRunning) {
+                delay(1_000L)
+                val updated = (timerState.value.remainingSeconds - 1).coerceAtLeast(0)
+                timerState.value = timerState.value.copy(remainingSeconds = updated)
+                if (updated == 0) {
+                    completeSessionAndAwardXp()
+                }
+            }
         }
+    }
+
+    fun startFocusSessionForDuration(minutes: Int) {
+        val coerced = minutes.coerceIn(1, 180)
+        val isCustom = coerced !in setOf(25, 45, 90)
+        prefsRepository.selectPreset(coerced, isCustom = isCustom)
+        val total = coerced * 60
+        timerState.value = AnchorTimerState(
+            isRunning = true,
+            isPaused = false,
+            totalSeconds = total,
+            remainingSeconds = total,
+        )
+        prefsRepository.clearBreakTimer()
+        prefsRepository.syncActiveTimer(
+            isRunning = true,
+            isPaused = false,
+            totalSeconds = total,
+            remainingSeconds = total,
+        )
+        onStartUlyssesService()
         timerJob?.cancel()
         timerJob = viewModelScope.launch {
             while (timerState.value.remainingSeconds > 0 && timerState.value.isRunning) {
@@ -197,6 +240,7 @@ class AnchorViewModel(
     fun pauseTimer() {
         if (prefsRepository.state.value.ulyssesPactEnabled) return
         timerJob?.cancel()
+        FocusSoundscapeEngine.stop()
         val current = timerState.value
         timerState.value = current.copy(isRunning = false, isPaused = true)
         prefsRepository.syncActiveTimer(
@@ -205,10 +249,12 @@ class AnchorViewModel(
             totalSeconds = current.totalSeconds,
             remainingSeconds = current.remainingSeconds,
         )
+        syncRhythmOrStopService()
     }
 
     fun emergencyBreakTimer() {
         timerJob?.cancel()
+        FocusSoundscapeEngine.stop()
         val resetSeconds = prefsRepository.state.value.selectedPresetMinutes * 60
         timerState.value = AnchorTimerState(
             isRunning = false,
@@ -216,13 +262,19 @@ class AnchorViewModel(
             totalSeconds = resetSeconds,
             remainingSeconds = resetSeconds,
         )
+        val calmDigest = prefsRepository.consumeHeldNotificationDigest()
         prefsRepository.clearActiveTimer()
-        if (!hasAnyActiveRhythmNow()) onStopFocusService()
-        bannerMessage.value = "Session unlocked early. Be kind and reset when ready."
+        syncRhythmOrStopService()
+        bannerMessage.value = if (calmDigest != null) {
+            "Session unlocked early · ${calmDigest.summaryText}"
+        } else {
+            "Session unlocked early. Be kind and reset when ready."
+        }
     }
 
     private fun completeSessionAndAwardXp() {
         timerJob?.cancel()
+        FocusSoundscapeEngine.stop()
         val interactive = prefsRepository.state.value
         val duration = interactive.selectedPresetMinutes
         prefsRepository.completeFocusSession(
@@ -237,14 +289,27 @@ class AnchorViewModel(
             totalSeconds = resetSeconds,
             remainingSeconds = resetSeconds,
         )
+        val calmDigest = prefsRepository.consumeHeldNotificationDigest()
         prefsRepository.clearActiveTimer()
-        if (!hasAnyActiveRhythmNow()) onStopFocusService()
+        syncRhythmOrStopService()
+        onSessionCompletedNotification(duration, interactive.ulyssesPactEnabled)
+        sessionCompletedCalmDigest.value = calmDigest
         sessionCompletedMinutes.value = duration
         bannerMessage.value = "Anchor complete · +25 Clarity XP awarded"
     }
 
+    private fun syncRhythmOrStopService() {
+        val activeRhythm = prefsRepository.findAnyActiveRhythmNow()
+        if (activeRhythm != null) {
+            onStartRhythmService(activeRhythm.title)
+        } else {
+            onStopFocusService()
+        }
+    }
+
     fun dismissSessionComplete() {
         sessionCompletedMinutes.value = null
+        sessionCompletedCalmDigest.value = null
     }
 
     fun resistImpulse(triggerTag: String, gatewayId: String? = null) {
@@ -422,10 +487,16 @@ class AnchorViewModel(
         prefsRepository.setDarkThemeSnapshot(isDark)
     }
 
+    fun recordAccessibilityDisclosureAccepted() {
+        prefsRepository.recordAccessibilityDisclosureAccepted()
+    }
+
     fun syncFromSystemState() {
         prefsRepository.reloadFromPrefs()
         if (prefsRepository.consumeEmergencyBreakFromService()) {
             timerJob?.cancel()
+            FocusSoundscapeEngine.stop()
+            val calmDigest = prefsRepository.consumeHeldNotificationDigest()
             val resetSeconds = prefsRepository.state.value.selectedPresetMinutes * 60
             timerState.value = AnchorTimerState(
                 isRunning = false,
@@ -433,12 +504,21 @@ class AnchorViewModel(
                 totalSeconds = resetSeconds,
                 remainingSeconds = resetSeconds,
             )
-            bannerMessage.value = "Session unlocked from overlay. Be kind and reset when ready."
+            bannerMessage.value = if (calmDigest != null) {
+                "Session unlocked from overlay · ${calmDigest.summaryText}"
+            } else {
+                "Session unlocked from overlay. Be kind and reset when ready."
+            }
         }
     }
 
     fun dismissBanner() {
         bannerMessage.value = null
+    }
+
+    override fun onCleared() {
+        FocusSoundscapeEngine.stop()
+        super.onCleared()
     }
 
     class Factory(
@@ -447,6 +527,7 @@ class AnchorViewModel(
         private val onStartUlyssesService: () -> Unit = {},
         private val onStartRhythmService: (String) -> Unit = {},
         private val onStopFocusService: () -> Unit = {},
+        private val onSessionCompletedNotification: (durationMinutes: Int, wasUlyssesPact: Boolean) -> Unit = { _, _ -> },
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -456,6 +537,7 @@ class AnchorViewModel(
                 onStartUlyssesService = onStartUlyssesService,
                 onStartRhythmService = onStartRhythmService,
                 onStopFocusService = onStopFocusService,
+                onSessionCompletedNotification = onSessionCompletedNotification,
             ) as T
         }
     }

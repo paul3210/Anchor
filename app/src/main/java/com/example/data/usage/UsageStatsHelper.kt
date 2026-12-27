@@ -12,6 +12,7 @@ import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.Process
 import android.provider.Settings
+import android.view.inputmethod.InputMethodManager
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
@@ -102,6 +103,8 @@ object UsageStatsHelper {
         runCatching {
             val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
             val pm = context.packageManager
+            val excludedPackages = resolveExcludedSystemPackages(context, pm)
+
             val now = System.currentTimeMillis()
             val startMs = Calendar.getInstance().apply {
                 timeInMillis = now
@@ -112,40 +115,53 @@ object UsageStatsHelper {
                 if (isWeekly) add(Calendar.DAY_OF_YEAR, -6)
             }.timeInMillis
 
-            val stats = usm.queryUsageStats(
-                if (isWeekly) UsageStatsManager.INTERVAL_WEEKLY else UsageStatsManager.INTERVAL_DAILY,
-                startMs,
-                now,
-            ).orEmpty()
-
-            val aggregatedByPkg = mutableMapOf<String, Long>()
-            for (s in stats) {
-                val fg = s.totalTimeInForeground
-                if (fg > 60_000L && s.packageName != context.packageName) {
-                    aggregatedByPkg[s.packageName] = (aggregatedByPkg[s.packageName] ?: 0L) + fg
+            // 1. Aggregate foreground duration from UsageStatsManager buckets
+            val bucketDurationsMs = mutableMapOf<String, Long>()
+            val aggregatedStats = runCatching { usm.queryAndAggregateUsageStats(startMs, now) }
+                .getOrDefault(emptyMap())
+            for ((pkg, usageStats) in aggregatedStats) {
+                if (pkg in excludedPackages) continue
+                val fg = usageStats.totalTimeInForeground
+                if (fg > 0L) {
+                    bucketDurationsMs[pkg] = (bucketDurationsMs[pkg] ?: 0L) + fg
                 }
             }
 
-            // Count foreground pickups and short (< 2 min) compulsive sessions
+            // 2. Inspect UsageEvents for ACTIVITY_RESUMED / KEYGUARD_HIDDEN pickup counts and exact session durations
             val events = usm.queryEvents(startMs, now)
             val event = UsageEvents.Event()
             val resumeTimestamps = mutableMapOf<String, Long>()
-            var totalPickups = 0
+            val eventDurationsMs = mutableMapOf<String, Long>()
+            var pickupEventsCount = 0
             var shortPickups = 0
 
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                    event.eventType == UsageEvents.Event.KEYGUARD_HIDDEN
+                ) {
+                    pickupEventsCount += 1
+                    continue
+                }
+
                 val pkg = event.packageName ?: continue
-                if (pkg == context.packageName) continue
+                if (pkg in excludedPackages) continue
+
                 when (event.eventType) {
                     UsageEvents.Event.ACTIVITY_RESUMED -> {
                         resumeTimestamps[pkg] = event.timeStamp
-                        totalPickups += 1
+                        pickupEventsCount += 1
                     }
-                    UsageEvents.Event.ACTIVITY_PAUSED -> {
+
+                    UsageEvents.Event.ACTIVITY_PAUSED,
+                    UsageEvents.Event.ACTIVITY_STOPPED,
+                    -> {
                         val resumedAt = resumeTimestamps.remove(pkg)
                         if (resumedAt != null) {
-                            val sessionMs = event.timeStamp - resumedAt
+                            val sessionMs = (event.timeStamp - resumedAt).coerceIn(0L, 4 * 60 * 60 * 1000L)
+                            if (sessionMs > 0L) {
+                                eventDurationsMs[pkg] = (eventDurationsMs[pkg] ?: 0L) + sessionMs
+                            }
                             if (sessionMs in 2_000L..120_000L) {
                                 shortPickups += 1
                             }
@@ -154,31 +170,72 @@ object UsageStatsHelper {
                 }
             }
 
-            val totalMs = aggregatedByPkg.values.sum()
-            val entries = aggregatedByPkg.entries
+            val resolvedDurationsMs = if (eventDurationsMs.values.sum() > 0L) {
+                eventDurationsMs
+            } else {
+                bucketDurationsMs
+            }
+
+            val totalMs = resolvedDurationsMs.values.sum()
+            val entries = resolvedDurationsMs.entries
+                .filter { it.value >= 30_000L }
                 .sortedByDescending { it.value }
                 .take(8)
                 .map { (pkg, fgMs) ->
-                    val label = resolveAppLabel(pm, pkg)
-                    val icon = resolveAppIconBitmap(pm, pkg)
                     AppUsageEntry(
                         packageName = pkg,
-                        appLabel = label,
+                        appLabel = resolveAppLabel(pm, pkg),
                         durationMinutes = (fgMs / 60_000L).toInt().coerceAtLeast(1),
-                        icon = icon,
+                        icon = resolveAppIconBitmap(pm, pkg),
                     )
                 }
 
             UsageInsightsSnapshot(
                 isPermissionGranted = true,
                 totalScreenTimeMinutes = (totalMs / 60_000L).toInt(),
-                totalPickups = totalPickups,
+                totalPickups = pickupEventsCount,
                 shortCompulsivePickups = shortPickups,
-                perAppUsage = entries.ifEmpty { UsageInsightsSnapshot.fallbackPreview(isWeekly).perAppUsage },
+                perAppUsage = entries,
             )
         }.getOrElse {
             UsageInsightsSnapshot.fallbackPreview(isWeekly)
         }
+    }
+
+    private fun resolveExcludedSystemPackages(context: Context, pm: PackageManager): Set<String> {
+        val excluded = mutableSetOf(
+            context.packageName,
+            "android",
+            "com.android.systemui",
+            "com.android.launcher",
+            "com.android.launcher3",
+            "com.google.android.apps.nexuslauncher",
+            "com.sec.android.app.launcher",
+            "com.miui.home",
+            "com.oppo.launcher",
+            "com.oneplus.launcher",
+            "com.android.permissioncontroller",
+            "com.google.android.permissioncontroller",
+        )
+
+        val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        runCatching {
+            pm.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
+                ?.activityInfo?.packageName
+                ?.let { excluded += it }
+        }
+        runCatching {
+            pm.queryIntentActivities(homeIntent, 0).forEach { resolveInfo ->
+                resolveInfo.activityInfo?.packageName?.let { excluded += it }
+            }
+        }
+        runCatching {
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.inputMethodList?.forEach { imi ->
+                imi.packageName?.let { excluded += it }
+            }
+        }
+        return excluded
     }
 
     fun resolveKnownAppIcon(context: Context, appName: String): ImageBitmap? {

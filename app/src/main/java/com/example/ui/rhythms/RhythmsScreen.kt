@@ -458,10 +458,11 @@ private fun RhythmScheduleCard(
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "${rhythm.timeWindowLabel} • ${rhythm.daysLabel}",
+                    text = rhythm.timeWindowLabel,
                     style = TabularCaptionStyle,
                     color = AnchorTheme.extendedColors.mutedText,
                     maxLines = 1,
+                    softWrap = false,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -491,6 +492,7 @@ private fun RhythmScheduleCard(
                 text = if (isStrictLock) "Strict Lock" else "6s Breath",
                 isAccent = isStrictLock,
             )
+            RhythmTagPill(text = rhythm.daysLabel)
             rhythm.neuroscienceTags.forEach { tag ->
                 RhythmTagPill(text = tag)
             }

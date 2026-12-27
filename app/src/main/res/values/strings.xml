@@ -70,4 +70,5 @@
     <string name="rhythms_art_cd">Serene circadian arch over sandstone hills</string>
     <string name="accessibility_service_label">Anchor Focus Interception</string>
     <string name="accessibility_service_description">Detects when you open a distracting app during an active Ulysses Pact, Attention Rhythm, or Impulse Gateway so Anchor can show a mindful breathing pause. Anchor does not read screen content.</string>
+    <string name="notification_listener_label">Anchor Distraction Silencer</string>
 </resources>

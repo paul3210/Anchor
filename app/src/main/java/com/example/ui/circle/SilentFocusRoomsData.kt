@@ -1,5 +1,7 @@
 package com.example.ui.circle
 
+import com.example.audio.FocusSoundscapeOption
+
 data class FocusRoomParticipant(
     val badge: String,
     val intention: String,
@@ -12,6 +14,7 @@ data class SilentFocusRoom(
     val subtitle: String,
     val activeCount: Int,
     val durationMinutes: Int,
+    val defaultSoundscape: FocusSoundscapeOption,
     val participants: List<FocusRoomParticipant>,
 ) {
     companion object {
@@ -22,6 +25,7 @@ data class SilentFocusRoom(
                 subtitle = "Quiet deep work block before inbox noise.",
                 activeCount = 14,
                 durationMinutes = 45,
+                defaultSoundscape = FocusSoundscapeOption.BROWN_NOISE,
                 participants = listOf(
                     FocusRoomParticipant("M·1", "Writing"),
                     FocusRoomParticipant("K·4", "Exam prep"),
@@ -37,6 +41,7 @@ data class SilentFocusRoom(
                 subtitle = "Full ultradian cycle for demanding mental work.",
                 activeCount = 22,
                 durationMinutes = 90,
+                defaultSoundscape = FocusSoundscapeOption.GAMMA_40HZ,
                 participants = listOf(
                     FocusRoomParticipant("T·5", "Code review"),
                     FocusRoomParticipant("N·2", "Thesis draft"),
@@ -52,6 +57,7 @@ data class SilentFocusRoom(
                 subtitle = "Low-arousal reflection to protect sleep onset.",
                 activeCount = 9,
                 durationMinutes = 25,
+                defaultSoundscape = FocusSoundscapeOption.SOFT_RAIN,
                 participants = listOf(
                     FocusRoomParticipant("H·2", "Deep reading"),
                     FocusRoomParticipant("C·5", "Journaling"),
