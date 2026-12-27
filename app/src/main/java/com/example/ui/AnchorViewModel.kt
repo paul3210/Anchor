@@ -11,6 +11,7 @@ import com.example.data.local.AnchorUserPreferences
 import com.example.data.local.AttentionRhythmItem
 import com.example.data.local.PsychologyBlueprint
 import com.example.data.local.ThemeMode
+import com.example.data.local.UlyssesFrictionLevel
 import com.example.data.local.entity.AttentionRhythmEntity
 import com.example.data.local.entity.TriggerLogEntity
 import com.example.data.repository.AnchorRepository
@@ -150,9 +151,9 @@ class AnchorViewModel(
         prefsRepository.setUlyssesPactEnabled(enabled)
     }
 
-    fun setIroncladModeEnabled(enabled: Boolean) {
+    fun setUlyssesFrictionLevel(level: UlyssesFrictionLevel) {
         if (timerState.value.isActive) return
-        prefsRepository.setIroncladModeEnabled(enabled)
+        prefsRepository.setUlyssesFrictionLevel(level)
     }
 
     fun startOrResumeTimer() {
@@ -251,11 +252,16 @@ class AnchorViewModel(
         bannerMessage.value = "Impulse resisted · +15 Clarity XP"
     }
 
-    fun enterMindfullyFiveMinPass(triggerTag: String, gatewayId: String?) {
+    fun enterMindfullyFiveMinPass(
+        triggerTag: String,
+        gatewayId: String?,
+        intention: String = "",
+    ) {
         prefsRepository.recordMindfulPass(
             triggerTag = triggerTag,
             gatewayId = gatewayId,
             minutesDeducted = 5,
+            intention = intention,
         )
         bannerMessage.value = "5-minute mindful pass · deducted from daily budget"
     }
@@ -347,13 +353,11 @@ class AnchorViewModel(
     }
 
     private fun isRhythmActiveNow(item: AttentionRhythmItem): Boolean {
-        val sampleApp = item.blockedApps.firstOrNull().orEmpty()
-        val match = prefsRepository.findActiveRhythmForApp(appLabel = sampleApp, packageName = "")
-        return match?.id == item.id
+        return prefsRepository.isRhythmWithinWindowNow(item)
     }
 
     private fun hasAnyActiveRhythmNow(): Boolean {
-        return prefsRepository.state.value.rhythms.any { it.isEnabled && isRhythmActiveNow(it) }
+        return prefsRepository.findAnyActiveRhythmNow() != null
     }
 
     fun updateDisplayName(newName: String) {
@@ -392,7 +396,18 @@ class AnchorViewModel(
     }
 
     fun showOverlay(overlay: ActiveInterceptionOverlay) {
-        _activeOverlay.value = overlay
+        val resolvedOverlay = if (overlay is ActiveInterceptionOverlay.BreathPacer) {
+            val pkgKey = overlay.gateway.packageName.ifBlank { overlay.gateway.id }
+            val openNum = prefsRepository.incrementDailyInterceptCount(pkgKey)
+            val pauseSec = prefsRepository.pauseSecondsForDailyCount(openNum)
+            overlay.copy(
+                dailyOpenNumber = openNum,
+                pauseDurationSeconds = pauseSec,
+            )
+        } else {
+            overlay
+        }
+        _activeOverlay.value = resolvedOverlay
     }
 
     fun dismissOverlay() {

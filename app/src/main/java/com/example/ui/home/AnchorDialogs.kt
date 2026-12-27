@@ -60,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.local.UlyssesFrictionLevel
 import com.example.monetization.BillingManager
 import com.example.monetization.BillingUiState
 import com.example.monetization.MonetizationLocator
@@ -77,39 +78,38 @@ import kotlin.math.roundToInt
 
 /**
  * Friction modal shown when tapping "Emergency Break" during an active Ulysses Pact.
+ * Supports:
+ * - MINDFUL: 15-word reflection sentence.
+ * - STRICT: 30-second countdown lock + 30-word reflection sentence with paste burst blocking (>2 chars/edit rejected).
  */
 @Composable
 fun EmergencyBreakDialog(
     onDismiss: () -> Unit,
     onConfirmBreak: () -> Unit,
+    frictionLevel: UlyssesFrictionLevel = UlyssesFrictionLevel.MINDFUL,
     isProUnlocked: Boolean = false,
     onOpenPaywall: (() -> Unit)? = null,
 ) {
-    val context = LocalContext.current
-    var mode by remember { mutableIntStateOf(0) } // 0 = reflection, 1 = rewarded ad / 30s cooling-off clip
-    var reflectionText by remember {
-        mutableStateOf("")
+    val isStrict = frictionLevel == UlyssesFrictionLevel.STRICT
+    val requiredWords = if (isStrict) 30 else 15
+
+    var reflectionText by remember(frictionLevel) { mutableStateOf("") }
+    var strictSecondsLeft by remember(frictionLevel) {
+        mutableIntStateOf(if (isStrict) 30 else 0)
     }
-    var clipStarted by remember { mutableStateOf(false) }
-    var clipSecondsLeft by remember { mutableIntStateOf(30) }
+    var pasteBlockedNotice by remember(frictionLevel) { mutableStateOf(false) }
 
     val wordCount = remember(reflectionText) {
         reflectionText.trim().split(Regex("\\s+")).filter { it.isNotBlank() }.size
     }
-    val canUnlockViaReflection = wordCount >= 15
-    val canUnlockViaClip = clipStarted && clipSecondsLeft == 0
+    val isInputUnlocked = !isStrict || strictSecondsLeft == 0
+    val canUnlock = isInputUnlocked && wordCount >= requiredWords
 
-    LaunchedEffect(isProUnlocked) {
-        if (!isProUnlocked) {
-            MonetizationLocator.rewardedAdManager?.initializeAsync(isProUnlocked = false)
-        }
-    }
-
-    LaunchedEffect(clipStarted) {
-        if (clipStarted && clipSecondsLeft > 0) {
-            while (clipSecondsLeft > 0) {
+    LaunchedEffect(frictionLevel) {
+        if (isStrict && strictSecondsLeft > 0) {
+            while (strictSecondsLeft > 0) {
                 delay(1_000L)
-                clipSecondsLeft = (clipSecondsLeft - 1).coerceAtLeast(0)
+                strictSecondsLeft = (strictSecondsLeft - 1).coerceAtLeast(0)
             }
         }
     }
@@ -128,7 +128,7 @@ fun EmergencyBreakDialog(
         },
         title = {
             Text(
-                text = "Ulysses Pact Active",
+                text = if (isStrict) "Strict Ulysses Pact" else "Mindful Ulysses Pact",
                 style = MaterialTheme.typography.headlineMedium,
                 color = MaterialTheme.colorScheme.onBackground,
                 textAlign = TextAlign.Center,
@@ -140,83 +140,43 @@ fun EmergencyBreakDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    text = "You asked your past self to hold this boundary. Choose a deliberate exit to unlock early:",
+                    text = if (isStrict) {
+                        "Wait for the 30-second cool-down, then manually type a 30-word reflection to break early."
+                    } else {
+                        "You asked your past self to hold this boundary. Type a 15-word reflection to unlock early."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = AnchorTheme.extendedColors.mutedText,
                 )
 
-                // Option selector tabs
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FrictionModeChip(
-                        label = "15-Word Note",
-                        selected = mode == 0,
-                        onClick = { mode = 0 },
-                        modifier = Modifier.weight(1f),
-                    )
-                    FrictionModeChip(
-                        label = "30s Wait Clip",
-                        selected = mode == 1,
-                        onClick = { mode = 1 },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-
-                if (mode == 0) {
-                    Text(
-                        text = "Start with: \"I am choosing to break my focus commitment right now because...\"",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = AnchorTheme.extendedColors.mutedText,
-                    )
-                    OutlinedTextField(
-                        value = reflectionText,
-                        onValueChange = { reflectionText = it },
-                        placeholder = {
-                            Text("I am choosing to break my focus commitment right now because...")
-                        },
-                        minLines = 3,
-                        maxLines = 5,
-                        shape = RoundedCornerShape(16.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = AnchorTheme.extendedColors.hairlineBorder,
-                            focusedContainerColor = AnchorTheme.extendedColors.cardBackground,
-                            unfocusedContainerColor = AnchorTheme.extendedColors.cardBackground,
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("emergency_reflection_input"),
-                    )
-                    Text(
-                        text = "$wordCount / 15 words",
-                        style = TabularCaptionStyle,
-                        color = if (canUnlockViaReflection) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            AnchorTheme.extendedColors.alertAccent
-                        },
-                    )
-                } else {
-                    AnchorCard(contentPadding = PaddingValues(16.dp)) {
+                if (isStrict) {
+                    AnchorCard(contentPadding = PaddingValues(14.dp)) {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             EditorialBadge(
-                                text = "VOLUNTARY COOLING-OFF",
-                                dotColor = AnchorTheme.extendedColors.alertAccent,
+                                text = if (isInputUnlocked) "COOL-DOWN COMPLETE" else "STRICT COOL-DOWN",
+                                dotColor = if (isInputUnlocked) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    AnchorTheme.extendedColors.alertAccent
+                                },
                             )
-                            Spacer(modifier = Modifier.height(10.dp))
+                            Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "00:%02d".format(clipSecondsLeft),
+                                text = "00:%02d".format(strictSecondsLeft),
                                 style = TabularMetricStyle,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                color = if (isInputUnlocked) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                modifier = Modifier.testTag("strict_countdown_readout"),
                             )
                             Spacer(modifier = Modifier.height(8.dp))
                             LinearProgressIndicator(
-                                progress = { (30 - clipSecondsLeft) / 30f },
+                                progress = { (30 - strictSecondsLeft) / 30f },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(6.dp)
@@ -224,75 +184,97 @@ fun EmergencyBreakDialog(
                                 color = MaterialTheme.colorScheme.primary,
                                 trackColor = AnchorTheme.extendedColors.hairlineBorder,
                             )
-                            Spacer(modifier = Modifier.height(10.dp))
-                            if (!clipStarted) {
-                                OutlinedButton(
-                                    onClick = {
-                                        val adManager = MonetizationLocator.rewardedAdManager
-                                        if (adManager != null) {
-                                            adManager.showRewardedOrFallback(
-                                                activity = context.findActivity(),
-                                                onRewardEarned = { onConfirmBreak() },
-                                                onFallbackCountdown = { clipStarted = true },
-                                            )
-                                        } else {
-                                            clipStarted = true
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(100.dp),
-                                    border = BorderStroke(1.dp, AnchorTheme.extendedColors.hairlineBorder),
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("start_cooling_off_clip_button"),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.PlayCircle,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Start 30s Cooling-Off")
-                                }
-                            } else if (clipSecondsLeft > 0) {
-                                Text(
-                                    text = "Cooling-off timer running... Let the urge pass.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = AnchorTheme.extendedColors.mutedText,
-                                    textAlign = TextAlign.Center,
-                                )
-                            } else {
-                                Text(
-                                    text = "Cooling-off complete. Exit unlocked.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    textAlign = TextAlign.Center,
-                                )
-                            }
-                            if (!isProUnlocked && onOpenPaywall != null) {
-                                Spacer(modifier = Modifier.height(10.dp))
-                                SubtleAnchorProLink(
-                                    onClick = {
-                                        onDismiss()
-                                        onOpenPaywall()
-                                    },
-                                    testTag = "emergency_break_pro_link",
-                                )
-                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = if (isInputUnlocked) {
+                                    "Reflection input unlocked · pasting disabled"
+                                } else {
+                                    "Input unlocks in ${strictSecondsLeft}s..."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AnchorTheme.extendedColors.mutedText,
+                                textAlign = TextAlign.Center,
+                            )
                         }
                     }
                 }
+
+                Text(
+                    text = "Start with: \"I am choosing to break my focus commitment right now because...\"",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AnchorTheme.extendedColors.mutedText,
+                )
+
+                OutlinedTextField(
+                    value = reflectionText,
+                    onValueChange = { incoming ->
+                        if (isStrict) {
+                            if (!isInputUnlocked) return@OutlinedTextField
+                            val addedChars = incoming.length - reflectionText.length
+                            if (addedChars > 2) {
+                                pasteBlockedNotice = true
+                                return@OutlinedTextField
+                            }
+                            pasteBlockedNotice = false
+                        }
+                        reflectionText = incoming
+                    },
+                    enabled = isInputUnlocked,
+                    placeholder = {
+                        Text(
+                            if (isInputUnlocked) {
+                                "I am choosing to break my focus commitment right now because..."
+                            } else {
+                                "Waiting for 30s cool-down to finish..."
+                            },
+                        )
+                    },
+                    minLines = 3,
+                    maxLines = 6,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = AnchorTheme.extendedColors.hairlineBorder,
+                        disabledBorderColor = AnchorTheme.extendedColors.hairlineBorder.copy(alpha = 0.6f),
+                        focusedContainerColor = AnchorTheme.extendedColors.cardBackground,
+                        unfocusedContainerColor = AnchorTheme.extendedColors.cardBackground,
+                        disabledContainerColor = AnchorTheme.extendedColors.cardSubtle,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("emergency_reflection_input"),
+                )
+
+                if (pasteBlockedNotice) {
+                    Text(
+                        text = "Paste bursts are blocked in Strict mode. Type each word manually.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AnchorTheme.extendedColors.alertAccent,
+                        modifier = Modifier.testTag("strict_paste_blocked_notice"),
+                    )
+                }
+
+                Text(
+                    text = "$wordCount / $requiredWords words",
+                    style = TabularCaptionStyle,
+                    color = if (canUnlock) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        AnchorTheme.extendedColors.alertAccent
+                    },
+                    modifier = Modifier.testTag("emergency_word_count"),
+                )
             }
         },
         confirmButton = {
-            val enabled = if (mode == 0) canUnlockViaReflection else canUnlockViaClip
             TextButton(
                 onClick = onConfirmBreak,
-                enabled = enabled,
+                enabled = canUnlock,
                 modifier = Modifier.testTag("confirm_emergency_break_button"),
             ) {
                 Text(
                     text = "Break Commitment",
-                    color = if (enabled) {
+                    color = if (canUnlock) {
                         AnchorTheme.extendedColors.alertAccent
                     } else {
                         AnchorTheme.extendedColors.mutedText.copy(alpha = 0.5f)
@@ -309,48 +291,6 @@ fun EmergencyBreakDialog(
             }
         },
     )
-}
-
-@Composable
-private fun FrictionModeChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = if (selected) {
-            MaterialTheme.colorScheme.primaryContainer
-        } else {
-            AnchorTheme.extendedColors.cardBackground
-        },
-        border = BorderStroke(
-            width = if (selected) 1.5.dp else 1.dp,
-            color = if (selected) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                AnchorTheme.extendedColors.hairlineBorder
-            },
-        ),
-        modifier = modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick),
-    ) {
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = if (selected) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                },
-                maxLines = 1,
-            )
-        }
-    }
 }
 
 @Composable
@@ -791,49 +731,94 @@ private fun PaywallWeeklyPlanCard(
             .clickable(onClick = onClick)
             .testTag(testTag),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            if (!plan.badge.isNullOrBlank()) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
                         text = plan.formattedPrice,
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(end = 8.dp),
                     )
-                    if (!plan.badge.isNullOrBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(100.dp),
-                            color = MaterialTheme.colorScheme.primary,
-                        ) {
-                            Text(
-                                text = plan.badge,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            )
-                        }
+                    Surface(
+                        shape = RoundedCornerShape(100.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                    ) {
+                        Text(
+                            text = plan.badge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
                     }
                 }
-                Spacer(modifier = Modifier.height(3.dp))
-                Text(
-                    text = plan.subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = AnchorTheme.extendedColors.mutedText,
-                )
-            }
-            if (!plan.weeklyEquivalent.isNullOrBlank()) {
-                Spacer(modifier = Modifier.width(12.dp))
-                Text(
-                    text = plan.weeklyEquivalent,
-                    style = TabularMetricStyle,
-                    color = MaterialTheme.colorScheme.primary,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = plan.subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AnchorTheme.extendedColors.mutedText,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp),
+                    )
+                    if (!plan.weeklyEquivalent.isNullOrBlank()) {
+                        Text(
+                            text = plan.weeklyEquivalent,
+                            style = TabularMetricStyle,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 12.dp),
+                    ) {
+                        Text(
+                            text = plan.formattedPrice,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = plan.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AnchorTheme.extendedColors.mutedText,
+                        )
+                    }
+                    if (!plan.weeklyEquivalent.isNullOrBlank()) {
+                        Text(
+                            text = plan.weeklyEquivalent,
+                            style = TabularMetricStyle,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
             }
         }
     }

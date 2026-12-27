@@ -42,6 +42,7 @@ import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Spa
 import androidx.compose.material.icons.outlined.Visibility
@@ -89,6 +90,7 @@ import com.example.audio.SoundscapeEngine
 import com.example.data.local.AnchorInteractiveState
 import com.example.data.local.FocusSessionRecord
 import com.example.data.local.ImpulseGatewayItem
+import com.example.data.local.UlyssesFrictionLevel
 import com.example.notifications.DoomscrollNotifier
 import com.example.service.BatteryOptimizationHelper
 import com.example.service.BlockerPermissionHelper
@@ -116,12 +118,12 @@ fun AnchorHomeScreen(
     onToggleTheme: () -> Unit,
     onSelectPreset: (minutes: Int, isCustom: Boolean) -> Unit,
     onToggleUlyssesPact: (Boolean) -> Unit,
-    onToggleIroncladMode: (Boolean) -> Unit,
+    onSelectUlyssesFrictionLevel: (UlyssesFrictionLevel) -> Unit,
     onStartOrResumeTimer: () -> Unit,
     onPauseTimer: () -> Unit,
     onEmergencyBreak: () -> Unit,
     onResistImpulse: (triggerTag: String, gatewayId: String?) -> Unit,
-    onEnterMindfully: (triggerTag: String, gatewayId: String?) -> Unit,
+    onEnterMindfully: (triggerTag: String, gatewayId: String?, intention: String) -> Unit,
     onAddGateway: (name: String, limit: Int, packageName: String) -> Unit,
     onRemoveGateway: (id: String) -> Unit,
     onSetProUnlocked: (Boolean) -> Unit,
@@ -146,6 +148,8 @@ fun AnchorHomeScreen(
     var showStreakShieldDialog by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showAccessibilityDisclosure by remember { mutableStateOf(false) }
+    var showFocusReceiptDialog by remember { mutableStateOf(false) }
+    var receiptSessionMinutes by remember { mutableStateOf<Int?>(null) }
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -200,8 +204,8 @@ fun AnchorHomeScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 600.dp),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
                 AnchorTopHeader(
@@ -209,6 +213,10 @@ fun AnchorHomeScreen(
                     isProUnlocked = interactive.isProUnlocked,
                     onToggleTheme = onToggleTheme,
                     onOpenSettings = { showSettingsSheet = true },
+                    onShareReceipt = {
+                        receiptSessionMinutes = null
+                        showFocusReceiptDialog = true
+                    },
                 )
             }
 
@@ -230,12 +238,11 @@ fun AnchorHomeScreen(
                     customDurationMinutes = interactive.customDurationMinutes,
                     isCustomSelected = interactive.isCustomPresetSelected,
                     ulyssesPactEnabled = interactive.ulyssesPactEnabled,
-                    isProUnlocked = interactive.isProUnlocked,
-                    ironcladModeEnabled = interactive.ironcladModeEnabled,
+                    ulyssesFrictionLevel = interactive.ulyssesFrictionLevel,
                     onSelectPreset = onSelectPreset,
                     onOpenCustomDuration = { showCustomDurationDialog = true },
                     onToggleUlyssesPact = onToggleUlyssesPact,
-                    onToggleIroncladMode = onToggleIroncladMode,
+                    onSelectUlyssesFrictionLevel = onSelectUlyssesFrictionLevel,
                     onStartOrResume = onStartOrResumeTimer,
                     onPause = onPauseTimer,
                     onOpenEmergencyBreak = { showEmergencyBreakDialog = true },
@@ -272,10 +279,14 @@ fun AnchorHomeScreen(
                     gateways = interactive.gateways,
                     isProUnlocked = interactive.isProUnlocked,
                     onTestPause = { gateway ->
-                        if (gateway.isLimitReached && !gateway.hasActivePass()) {
-                            onOpenOverlay(ActiveInterceptionOverlay.LimitReachedCoolOff(gateway))
-                        } else {
-                            onOpenOverlay(ActiveInterceptionOverlay.BreathPacer(gateway))
+                        when {
+                            gateway.hasActiveCooldown() -> onOpenOverlay(
+                                ActiveInterceptionOverlay.BreathPacer(gateway, gateway.cooldownUntilMs),
+                            )
+                            gateway.isLimitReached && !gateway.hasActivePass() -> onOpenOverlay(
+                                ActiveInterceptionOverlay.LimitReachedCoolOff(gateway),
+                            )
+                            else -> onOpenOverlay(ActiveInterceptionOverlay.BreathPacer(gateway))
                         }
                     },
                     onRemoveGateway = onRemoveGateway,
@@ -367,8 +378,8 @@ fun AnchorHomeScreen(
                     onResistImpulse(triggerTag, breathSheetGateway?.id)
                     showBreathSheet = false
                 },
-                onEnterMindfully = { triggerTag, gatewayId ->
-                    onEnterMindfully(triggerTag, gatewayId)
+                onEnterMindfully = { triggerTag, gatewayId, intention ->
+                    onEnterMindfully(triggerTag, gatewayId, intention)
                     showBreathSheet = false
                 },
             )
@@ -398,6 +409,11 @@ fun AnchorHomeScreen(
             onConfirmBreak = {
                 showEmergencyBreakDialog = false
                 onEmergencyBreak()
+            },
+            frictionLevel = if (interactive.ulyssesPactEnabled) {
+                interactive.ulyssesFrictionLevel
+            } else {
+                UlyssesFrictionLevel.MINDFUL
             },
             isProUnlocked = interactive.isProUnlocked,
             onOpenPaywall = { showPaywallSheet = true },
@@ -478,12 +494,58 @@ fun AnchorHomeScreen(
                             showPaywallSheet = true
                         },
                     )
+                    OutlinedButton(
+                        onClick = {
+                            receiptSessionMinutes = completedMinutes
+                            onDismissSessionComplete()
+                            showFocusReceiptDialog = true
+                        },
+                        shape = RoundedCornerShape(100.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("session_complete_share_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Share,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Share Focus Receipt",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                 }
             },
             confirmButton = {
                 TextButton(onClick = onDismissSessionComplete) {
                     Text("Done", color = MaterialTheme.colorScheme.primary)
                 }
+            },
+        )
+    }
+
+    if (showFocusReceiptDialog) {
+        FocusReceiptShareDialog(
+            data = FocusReceiptData(
+                consistencyTier = interactive.consistencyTier.title,
+                streakDays = interactive.focusIntegrityStreak,
+                clarityXp = interactive.clarityXp,
+                minutesReclaimed = interactive.estimatedTimeSavedMinutes,
+                displayName = interactive.displayName,
+                completedSessionMinutes = receiptSessionMinutes,
+            ),
+            onDismiss = {
+                showFocusReceiptDialog = false
+                receiptSessionMinutes = null
+            },
+            onShareError = { message ->
+                onShowBanner(message)
             },
         )
     }
@@ -552,6 +614,7 @@ private fun AnchorTopHeader(
     isProUnlocked: Boolean,
     onToggleTheme: () -> Unit,
     onOpenSettings: () -> Unit,
+    onShareReceipt: () -> Unit,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -561,6 +624,7 @@ private fun AnchorTopHeader(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
+                .weight(1f)
                 .clip(RoundedCornerShape(14.dp))
                 .clickable(onClick = onOpenSettings)
                 .padding(end = 8.dp, top = 2.dp, bottom = 2.dp)
@@ -626,6 +690,24 @@ private fun AnchorTopHeader(
                 border = BorderStroke(1.dp, AnchorTheme.extendedColors.hairlineBorder),
             ) {
                 IconButton(
+                    onClick = onShareReceipt,
+                    modifier = Modifier.testTag("home_share_receipt_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Share,
+                        contentDescription = "Share Anchor Focus Receipt",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+
+            Surface(
+                shape = CircleShape,
+                color = AnchorTheme.extendedColors.cardBackground,
+                border = BorderStroke(1.dp, AnchorTheme.extendedColors.hairlineBorder),
+            ) {
+                IconButton(
                     onClick = onToggleTheme,
                     modifier = Modifier.testTag("theme_toggle_button"),
                 ) {
@@ -648,12 +730,11 @@ private fun FocusTimerHeroCard(
     customDurationMinutes: Int,
     isCustomSelected: Boolean,
     ulyssesPactEnabled: Boolean,
-    isProUnlocked: Boolean,
-    ironcladModeEnabled: Boolean,
+    ulyssesFrictionLevel: UlyssesFrictionLevel,
     onSelectPreset: (minutes: Int, isCustom: Boolean) -> Unit,
     onOpenCustomDuration: () -> Unit,
     onToggleUlyssesPact: (Boolean) -> Unit,
-    onToggleIroncladMode: (Boolean) -> Unit,
+    onSelectUlyssesFrictionLevel: (UlyssesFrictionLevel) -> Unit,
     onStartOrResume: () -> Unit,
     onPause: () -> Unit,
     onOpenEmergencyBreak: () -> Unit,
@@ -674,9 +755,9 @@ private fun FocusTimerHeroCard(
     val progressColor = MaterialTheme.colorScheme.primary
     val accentDot = AnchorTheme.extendedColors.alertAccent
 
-    val hideEarlyExit = ulyssesPactEnabled && isProUnlocked && ironcladModeEnabled
+    val hideEarlyExit = ulyssesPactEnabled && ulyssesFrictionLevel == UlyssesFrictionLevel.IRONCLAD
 
-    AnchorCard(contentPadding = PaddingValues(20.dp)) {
+    AnchorCard(contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp)) {
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -691,10 +772,10 @@ private fun FocusTimerHeroCard(
                 dotColor = if (timerState.isRunning && ulyssesPactEnabled) accentDot else progressColor,
             )
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             Box(
-                modifier = Modifier.size(172.dp),
+                modifier = Modifier.size(152.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
@@ -749,7 +830,7 @@ private fun FocusTimerHeroCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             // Duration preset chips (25m, 45m, 90m, Custom)
             Row(
@@ -788,7 +869,7 @@ private fun FocusTimerHeroCard(
                 )
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             // Ulysses Pact toggle row
             Surface(
@@ -821,7 +902,15 @@ private fun FocusTimerHeroCard(
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
-                                    text = if (ulyssesPactEnabled) "Pause locked · friction exit" else "Allow normal pause",
+                                    text = if (ulyssesPactEnabled) {
+                                        when (ulyssesFrictionLevel) {
+                                            UlyssesFrictionLevel.MINDFUL -> "Mindful · 15-word reflection exit"
+                                            UlyssesFrictionLevel.STRICT -> "Strict · 30s wait + 30-word note"
+                                            UlyssesFrictionLevel.IRONCLAD -> "Ironclad · Zero early bypass"
+                                        }
+                                    } else {
+                                        "Allow normal pause"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = AnchorTheme.extendedColors.mutedText,
                                 )
@@ -841,37 +930,22 @@ private fun FocusTimerHeroCard(
                         )
                     }
 
-                    if (isProUnlocked && ulyssesPactEnabled) {
+                    if (ulyssesPactEnabled) {
                         HorizontalDivider(
                             color = AnchorTheme.extendedColors.hairlineBorder,
-                            modifier = Modifier.padding(vertical = 4.dp),
+                            modifier = Modifier.padding(vertical = 6.dp),
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "Pro Ironclad Mode (no early exit)",
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                color = accentDot,
-                            )
-                            Switch(
-                                checked = ironcladModeEnabled,
-                                onCheckedChange = onToggleIroncladMode,
-                                enabled = !timerState.isActive,
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                                    checkedTrackColor = accentDot,
-                                ),
-                                modifier = Modifier.testTag("ironclad_mode_switch"),
-                            )
-                        }
+                        UlyssesFrictionSegmentedSelector(
+                            selectedLevel = ulyssesFrictionLevel,
+                            enabled = !timerState.isActive,
+                            onSelectLevel = onSelectUlyssesFrictionLevel,
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             // Action Buttons (Start Anchor vs Running Pause + Emergency Break)
             if (!timerState.isActive) {
@@ -880,7 +954,7 @@ private fun FocusTimerHeroCard(
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .height(48.dp)
                         .clip(RoundedCornerShape(100.dp))
                         .clickable(onClick = onStartOrResume)
                         .testTag("start_anchor_button"),
@@ -974,7 +1048,7 @@ private fun FocusTimerHeroCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             Surface(
                 shape = RoundedCornerShape(100.dp),
@@ -1038,6 +1112,78 @@ private fun PresetChip(
                 color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
             )
+        }
+    }
+}
+
+@Composable
+private fun UlyssesFrictionSegmentedSelector(
+    selectedLevel: UlyssesFrictionLevel,
+    enabled: Boolean,
+    onSelectLevel: (UlyssesFrictionLevel) -> Unit,
+) {
+    val accentDot = AnchorTheme.extendedColors.alertAccent
+    Surface(
+        shape = RoundedCornerShape(100.dp),
+        color = AnchorTheme.extendedColors.cardBackground,
+        border = BorderStroke(1.dp, AnchorTheme.extendedColors.hairlineBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.65f)
+            .testTag("ulysses_friction_selector"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            UlyssesFrictionLevel.entries.forEach { level ->
+                val isSelected = selectedLevel == level
+                val activeBg = if (level == UlyssesFrictionLevel.MINDFUL) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    accentDot.copy(alpha = 0.14f)
+                }
+                val activeBorder = if (level == UlyssesFrictionLevel.MINDFUL) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    accentDot
+                }
+                val activeText = if (level == UlyssesFrictionLevel.MINDFUL) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    accentDot
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(100.dp),
+                    color = if (isSelected) activeBg else AnchorTheme.extendedColors.cardBackground,
+                    border = if (isSelected) BorderStroke(1.dp, activeBorder) else null,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(100.dp))
+                        .clickable(enabled = enabled) { onSelectLevel(level) }
+                        .testTag("ulysses_friction_${level.name.lowercase()}"),
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = 6.dp),
+                    ) {
+                        Text(
+                            text = level.label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = if (isSelected) activeText else AnchorTheme.extendedColors.mutedText,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -1363,6 +1509,18 @@ private fun GatewayItemCard(
                                     text = "5m pass",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                )
+                            }
+                        } else if (gateway.hasActiveCooldown()) {
+                            Surface(
+                                shape = RoundedCornerShape(100.dp),
+                                color = AnchorTheme.extendedColors.alertContainer,
+                            ) {
+                                Text(
+                                    text = "Cool-down",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AnchorTheme.extendedColors.onAlertContainer,
                                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                 )
                             }

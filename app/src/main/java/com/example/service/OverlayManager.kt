@@ -11,6 +11,11 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.OnBackPressedDispatcherOwner
+import androidx.activity.setViewTreeOnBackPressedDispatcherOwner
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -29,6 +34,7 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import com.example.data.local.UlyssesFrictionLevel
 import com.example.ui.overlays.ActiveInterceptionOverlay
 import com.example.ui.overlays.InterceptionOverlayHost
 import com.example.ui.theme.AnchorAppTheme
@@ -65,19 +71,28 @@ class OverlayManager(private val context: Context) {
     val activePackageName: String?
         get() = currentPackageName
 
+    fun canAcceptNewOverlay(targetPackageName: String): Boolean {
+        if (!BlockerPermissionHelper.isOverlayPermissionGranted(appContext)) return false
+        if (isExitingToHome.get()) return false
+        if (isOverlayShowing.get() && currentPackageName == targetPackageName) return false
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val lastShownAt = lastShowTimestamps[targetPackageName] ?: 0L
+        return (nowElapsed - lastShownAt) >= PACKAGE_DEBOUNCE_MS
+    }
+
     fun show(
         targetPackageName: String,
         overlay: ActiveInterceptionOverlay,
         initialRemainingSeconds: Int,
         remainingSecondsProvider: () -> Int,
         focusIntegrityStreak: Int,
-        isProIroncladActive: Boolean,
+        ulyssesFrictionLevel: UlyssesFrictionLevel,
         initialTrigger: String,
         isDarkTheme: Boolean,
         onReturnToFocusHome: () -> Unit,
         onEmergencyBreakConfirmed: () -> Unit,
         onStepBackWithXp: (triggerTag: String, gatewayId: String) -> Unit,
-        onGrantFiveMinPass: (triggerTag: String, gatewayId: String) -> Unit,
+        onGrantFiveMinPass: (triggerTag: String, gatewayId: String, intention: String) -> Unit,
         onDismissRequested: () -> Unit,
     ) {
         val showBlock = {
@@ -87,7 +102,7 @@ class OverlayManager(private val context: Context) {
                 initialRemainingSeconds = initialRemainingSeconds,
                 remainingSecondsProvider = remainingSecondsProvider,
                 focusIntegrityStreak = focusIntegrityStreak,
-                isProIroncladActive = isProIroncladActive,
+                ulyssesFrictionLevel = ulyssesFrictionLevel,
                 initialTrigger = initialTrigger,
                 isDarkTheme = isDarkTheme,
                 onReturnToFocusHome = onReturnToFocusHome,
@@ -110,13 +125,13 @@ class OverlayManager(private val context: Context) {
         initialRemainingSeconds: Int,
         remainingSecondsProvider: () -> Int,
         focusIntegrityStreak: Int,
-        isProIroncladActive: Boolean,
+        ulyssesFrictionLevel: UlyssesFrictionLevel,
         initialTrigger: String,
         isDarkTheme: Boolean,
         onReturnToFocusHome: () -> Unit,
         onEmergencyBreakConfirmed: () -> Unit,
         onStepBackWithXp: (triggerTag: String, gatewayId: String) -> Unit,
-        onGrantFiveMinPass: (triggerTag: String, gatewayId: String) -> Unit,
+        onGrantFiveMinPass: (triggerTag: String, gatewayId: String, intention: String) -> Unit,
         onDismissRequested: () -> Unit,
     ) {
         if (!BlockerPermissionHelper.isOverlayPermissionGranted(appContext)) return
@@ -138,7 +153,16 @@ class OverlayManager(private val context: Context) {
 
         dismissInternal()
 
-        val owner = OverlayLifecycleOwner()
+        val exitToHomeCleanly: (() -> Unit) -> Unit = { performActionAndGoHome ->
+            if (!isExitingToHome.getAndSet(true)) {
+                performActionAndGoHome()
+                mainHandler.postDelayed({ dismissInternal() }, HOME_EXIT_REMOVE_DELAY_MS)
+            }
+        }
+
+        val owner = OverlayLifecycleOwner {
+            exitToHomeCleanly { onReturnToFocusHome() }
+        }
         owner.onCreate()
         owner.onStart()
         owner.onResume()
@@ -147,17 +171,39 @@ class OverlayManager(private val context: Context) {
         currentOverlay = overlay
         isOverlayShowing.set(true)
 
-        val exitToHomeCleanly: (() -> Unit) -> Unit = { performActionAndGoHome ->
-            if (!isExitingToHome.getAndSet(true)) {
-                performActionAndGoHome()
-                mainHandler.postDelayed({ dismissInternal() }, HOME_EXIT_REMOVE_DELAY_MS)
-            }
-        }
-
         val container = object : FrameLayout(appContext) {
+            private var backInvokedCallback: Any? = null
+
+            override fun onAttachedToWindow() {
+                super.onAttachedToWindow()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val callback = OnBackInvokedCallback {
+                        owner.onBackPressedDispatcher.onBackPressed()
+                    }
+                    backInvokedCallback = callback
+                    findOnBackInvokedDispatcher()?.registerOnBackInvokedCallback(
+                        OnBackInvokedDispatcher.PRIORITY_OVERLAY,
+                        callback,
+                    )
+                }
+            }
+
+            override fun onDetachedFromWindow() {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val callback = backInvokedCallback as? OnBackInvokedCallback
+                    if (callback != null) {
+                        findOnBackInvokedDispatcher()?.unregisterOnBackInvokedCallback(callback)
+                    }
+                    backInvokedCallback = null
+                }
+                super.onDetachedFromWindow()
+            }
+
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-                if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
-                    exitToHomeCleanly { onReturnToFocusHome() }
+                if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+                    if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
+                        exitToHomeCleanly { onReturnToFocusHome() }
+                    }
                     return true
                 }
                 return super.dispatchKeyEvent(event)
@@ -168,6 +214,17 @@ class OverlayManager(private val context: Context) {
             setViewTreeLifecycleOwner(owner)
             setViewTreeViewModelStoreOwner(owner)
             setViewTreeSavedStateRegistryOwner(owner)
+            setViewTreeOnBackPressedDispatcherOwner(owner)
+            setOnKeyListener { _, keyCode, event ->
+                if (keyCode == KeyEvent.KEYCODE_BACK) {
+                    if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
+                        exitToHomeCleanly { onReturnToFocusHome() }
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
         }
 
         val resolvedDark = isDarkTheme ||
@@ -179,6 +236,7 @@ class OverlayManager(private val context: Context) {
             setViewTreeLifecycleOwner(owner)
             setViewTreeViewModelStoreOwner(owner)
             setViewTreeSavedStateRegistryOwner(owner)
+            setViewTreeOnBackPressedDispatcherOwner(owner)
             setContent {
                 var liveRemaining by remember(overlay) { mutableIntStateOf(initialRemainingSeconds) }
 
@@ -194,9 +252,9 @@ class OverlayManager(private val context: Context) {
                         overlay = overlay,
                         remainingTimerSeconds = liveRemaining,
                         focusIntegrityStreak = focusIntegrityStreak,
-                        isProIroncladActive = isProIroncladActive,
+                        ulyssesFrictionLevel = ulyssesFrictionLevel,
                         initialTrigger = initialTrigger,
-                        enableBackHandler = false,
+                        enableBackHandler = true,
                         isSystemOverlay = true,
                         onReturnToFocusHome = {
                             exitToHomeCleanly { onReturnToFocusHome() }
@@ -208,8 +266,8 @@ class OverlayManager(private val context: Context) {
                         onStepBackWithXp = { trigger, gatewayId ->
                             exitToHomeCleanly { onStepBackWithXp(trigger, gatewayId) }
                         },
-                        onGrantFiveMinPass = { trigger, gatewayId ->
-                            onGrantFiveMinPass(trigger, gatewayId)
+                        onGrantFiveMinPass = { trigger, gatewayId, intention ->
+                            onGrantFiveMinPass(trigger, gatewayId, intention)
                             dismissInternal()
                         },
                         onDismiss = {
@@ -235,6 +293,7 @@ class OverlayManager(private val context: Context) {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
+        // Do NOT set FLAG_NOT_FOCUSABLE so the overlay intercepts hardware Back & system gestures
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -245,10 +304,14 @@ class OverlayManager(private val context: Context) {
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
 
         val attached = runCatching {
             windowManager.addView(container, params)
+            container.requestFocus()
             rootContainer = container
             true
         }.getOrDefault(false)
@@ -300,14 +363,17 @@ class OverlayManager(private val context: Context) {
     }
 }
 
-private class OverlayLifecycleOwner :
-    LifecycleOwner,
+private class OverlayLifecycleOwner(
+    onFallbackBackPressed: () -> Unit,
+) : LifecycleOwner,
     ViewModelStoreOwner,
-    SavedStateRegistryOwner {
+    SavedStateRegistryOwner,
+    OnBackPressedDispatcherOwner {
 
     private val lifecycleRegistry = LifecycleRegistry(this)
     private val store = ViewModelStore()
     private val savedStateRegistryController = SavedStateRegistryController.create(this)
+    private val backPressedDispatcher = OnBackPressedDispatcher { onFallbackBackPressed() }
 
     override val lifecycle: Lifecycle
         get() = lifecycleRegistry
@@ -317,6 +383,9 @@ private class OverlayLifecycleOwner :
 
     override val savedStateRegistry: SavedStateRegistry
         get() = savedStateRegistryController.savedStateRegistry
+
+    override val onBackPressedDispatcher: OnBackPressedDispatcher
+        get() = backPressedDispatcher
 
     fun onCreate() {
         savedStateRegistryController.performAttach()

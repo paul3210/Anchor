@@ -42,6 +42,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -59,8 +61,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ImpulseGatewayItem
+import com.example.data.local.UlyssesFrictionLevel
 import com.example.ui.components.AnchorCard
 import com.example.ui.components.AnchorEmblem
 import com.example.ui.components.AnchorPrimaryButton
@@ -69,13 +73,19 @@ import com.example.ui.home.EmergencyBreakDialog
 import com.example.ui.model.ImpulseTriggerOption
 import com.example.ui.model.formatTimerMmSs
 import com.example.ui.theme.AnchorTheme
+import com.example.ui.theme.TabularCaptionStyle
 import com.example.ui.theme.TabularDisplayStyle
 import com.example.ui.theme.TabularMetricStyle
 import kotlinx.coroutines.delay
 
 sealed interface ActiveInterceptionOverlay {
     data class UlyssesFocus(val targetAppName: String) : ActiveInterceptionOverlay
-    data class BreathPacer(val gateway: ImpulseGatewayItem) : ActiveInterceptionOverlay
+    data class BreathPacer(
+        val gateway: ImpulseGatewayItem,
+        val cooldownEndTimestampMs: Long = gateway.cooldownUntilMs,
+        val dailyOpenNumber: Int = 1,
+        val pauseDurationSeconds: Int = 6,
+    ) : ActiveInterceptionOverlay
     data class LimitReachedCoolOff(val gateway: ImpulseGatewayItem) : ActiveInterceptionOverlay
 }
 
@@ -96,12 +106,12 @@ fun InterceptionOverlayHost(
     overlay: ActiveInterceptionOverlay,
     remainingTimerSeconds: Int,
     focusIntegrityStreak: Int,
-    isProIroncladActive: Boolean,
+    ulyssesFrictionLevel: UlyssesFrictionLevel = UlyssesFrictionLevel.MINDFUL,
     initialTrigger: String,
     onReturnToFocusHome: () -> Unit,
     onEmergencyBreakConfirmed: () -> Unit,
     onStepBackWithXp: (triggerTag: String, gatewayId: String) -> Unit,
-    onGrantFiveMinPass: (triggerTag: String, gatewayId: String) -> Unit,
+    onGrantFiveMinPass: (triggerTag: String, gatewayId: String, intention: String) -> Unit,
     onDismiss: () -> Unit,
     enableBackHandler: Boolean = true,
     isSystemOverlay: Boolean = false,
@@ -123,7 +133,7 @@ fun InterceptionOverlayHost(
                     targetAppName = overlay.targetAppName,
                     remainingSeconds = remainingTimerSeconds,
                     streakDays = focusIntegrityStreak,
-                    hideEmergencyBreak = isProIroncladActive,
+                    frictionLevel = ulyssesFrictionLevel,
                     showDismissPreview = !isSystemOverlay,
                     onReturnToFocus = onReturnToFocusHome,
                     onConfirmBreak = onEmergencyBreakConfirmed,
@@ -134,9 +144,14 @@ fun InterceptionOverlayHost(
             is ActiveInterceptionOverlay.BreathPacer -> {
                 BreathPacerOverlayContent(
                     gateway = overlay.gateway,
+                    cooldownEndTimestampMs = overlay.cooldownEndTimestampMs,
+                    dailyOpenNumber = overlay.dailyOpenNumber,
+                    pauseDurationSeconds = overlay.pauseDurationSeconds,
                     initialTrigger = initialTrigger,
                     onStepBack = { trigger -> onStepBackWithXp(trigger, overlay.gateway.id) },
-                    onEnterMindfully = { trigger -> onGrantFiveMinPass(trigger, overlay.gateway.id) },
+                    onEnterMindfully = { trigger, intention ->
+                        onGrantFiveMinPass(trigger, overlay.gateway.id, intention)
+                    },
                 )
             }
 
@@ -148,6 +163,7 @@ fun InterceptionOverlayHost(
                         onGrantFiveMinPass(
                             initialTrigger.ifBlank { ImpulseTriggerOption.HABIT.storageKey },
                             overlay.gateway.id,
+                            "",
                         )
                     },
                 )
@@ -161,13 +177,14 @@ private fun UlyssesFocusOverlayContent(
     targetAppName: String,
     remainingSeconds: Int,
     streakDays: Int,
-    hideEmergencyBreak: Boolean,
+    frictionLevel: UlyssesFrictionLevel,
     showDismissPreview: Boolean,
     onReturnToFocus: () -> Unit,
     onConfirmBreak: () -> Unit,
     onClosePreview: () -> Unit,
 ) {
     var showBreakDialog by remember { mutableStateOf(false) }
+    val hideEmergencyBreak = frictionLevel == UlyssesFrictionLevel.IRONCLAD
 
     Column(
         modifier = Modifier
@@ -303,6 +320,7 @@ private fun UlyssesFocusOverlayContent(
                 showBreakDialog = false
                 onConfirmBreak()
             },
+            frictionLevel = frictionLevel,
         )
     }
 }
@@ -311,21 +329,45 @@ private fun UlyssesFocusOverlayContent(
 @Composable
 private fun BreathPacerOverlayContent(
     gateway: ImpulseGatewayItem,
+    cooldownEndTimestampMs: Long,
+    dailyOpenNumber: Int,
+    pauseDurationSeconds: Int,
     initialTrigger: String,
     onStepBack: (String) -> Unit,
-    onEnterMindfully: (String) -> Unit,
+    onEnterMindfully: (triggerTag: String, intention: String) -> Unit,
 ) {
-    var secondsRemaining by remember { mutableIntStateOf(6) }
-    var isInhale by remember { mutableStateOf(true) }
+    val totalPauseSeconds = pauseDurationSeconds.coerceAtLeast(1)
+    var secondsRemaining by remember(totalPauseSeconds) { mutableIntStateOf(totalPauseSeconds) }
+    var isInhale by remember(totalPauseSeconds) { mutableStateOf(true) }
     var selectedTrigger by remember {
         mutableStateOf(initialTrigger.ifBlank { ImpulseTriggerOption.BOREDOM.storageKey })
     }
+    var intentionText by remember { mutableStateOf("") }
+    var cooldownSecondsRemaining by remember(cooldownEndTimestampMs) {
+        mutableIntStateOf(
+            ((cooldownEndTimestampMs - System.currentTimeMillis()).coerceAtLeast(0L) / 1_000L).toInt(),
+        )
+    }
 
-    LaunchedEffect(Unit) {
-        for (elapsed in 1..6) {
+    LaunchedEffect(cooldownEndTimestampMs) {
+        while (cooldownSecondsRemaining > 0) {
             delay(1_000L)
-            secondsRemaining = (6 - elapsed).coerceAtLeast(0)
-            isInhale = elapsed < 3
+            cooldownSecondsRemaining =
+                ((cooldownEndTimestampMs - System.currentTimeMillis()).coerceAtLeast(0L) / 1_000L).toInt()
+        }
+    }
+    val isCooldownActive = cooldownSecondsRemaining > 0
+    val isBreathComplete = secondsRemaining == 0
+    val hasValidIntention = intentionText.count { !it.isWhitespace() } >= 3
+    val isEnterMindfullyEnabled = isBreathComplete && !isCooldownActive && hasValidIntention
+
+    LaunchedEffect(totalPauseSeconds) {
+        secondsRemaining = totalPauseSeconds
+        isInhale = true
+        for (elapsed in 1..totalPauseSeconds) {
+            delay(1_000L)
+            secondsRemaining = (totalPauseSeconds - elapsed).coerceAtLeast(0)
+            isInhale = (elapsed % 6) < 3
         }
     }
 
@@ -343,6 +385,7 @@ private fun BreathPacerOverlayContent(
     val primaryColor = MaterialTheme.colorScheme.primary
     val primaryContainer = MaterialTheme.colorScheme.primaryContainer
     val hairline = AnchorTheme.extendedColors.hairlineBorder
+    val isEscalated = dailyOpenNumber >= 2
 
     Column(
         modifier = Modifier
@@ -366,32 +409,67 @@ private fun BreathPacerOverlayContent(
             )
         }
 
-        Box(
-            modifier = Modifier
-                .padding(vertical = 22.dp)
-                .size(196.dp),
-            contentAlignment = Alignment.Center,
+        Column(
+            modifier = Modifier.padding(vertical = 18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val maxR = size.minDimension / 2f
-                drawCircle(color = hairline.copy(alpha = 0.7f), radius = maxR - 2.dp.toPx(), style = Stroke(1.dp.toPx()))
-                drawCircle(color = primaryContainer.copy(alpha = 0.8f), radius = maxR * (0.45f + 0.50f * scale))
-                drawCircle(color = primaryColor.copy(alpha = 0.25f), radius = maxR * (0.30f + 0.42f * scale))
-                drawCircle(color = primaryColor, radius = maxR * (0.36f + 0.30f * scale), style = Stroke(2.dp.toPx()))
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(Icons.Outlined.Air, contentDescription = null, tint = primaryColor, modifier = Modifier.size(20.dp))
-                Spacer(modifier = Modifier.height(4.dp))
-                Text("${secondsRemaining}s", style = TabularMetricStyle, color = MaterialTheme.colorScheme.onSurface)
-                Text(
-                    text = when {
-                        secondsRemaining == 0 -> "Pause complete"
-                        isInhale -> "Inhale slowly..."
-                        else -> "Exhale..."
+            Surface(
+                shape = RoundedCornerShape(100.dp),
+                color = if (isEscalated) {
+                    AnchorTheme.extendedColors.alertContainer
+                } else {
+                    MaterialTheme.colorScheme.primaryContainer
+                },
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isEscalated) {
+                        AnchorTheme.extendedColors.alertAccent.copy(alpha = 0.35f)
+                    } else {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
                     },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = AnchorTheme.extendedColors.mutedText,
+                ),
+                modifier = Modifier.testTag("overlay_escalation_pill"),
+            ) {
+                Text(
+                    text = "Open #$dailyOpenNumber today • ${totalPauseSeconds}s pause",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (isEscalated) {
+                        AnchorTheme.extendedColors.onAlertContainer
+                    } else {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    },
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                 )
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            Box(
+                modifier = Modifier.size(196.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val maxR = size.minDimension / 2f
+                    drawCircle(color = hairline.copy(alpha = 0.7f), radius = maxR - 2.dp.toPx(), style = Stroke(1.dp.toPx()))
+                    drawCircle(color = primaryContainer.copy(alpha = 0.8f), radius = maxR * (0.45f + 0.50f * scale))
+                    drawCircle(color = primaryColor.copy(alpha = 0.25f), radius = maxR * (0.30f + 0.42f * scale))
+                    drawCircle(color = primaryColor, radius = maxR * (0.36f + 0.30f * scale), style = Stroke(2.dp.toPx()))
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Outlined.Air, contentDescription = null, tint = primaryColor, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text("${secondsRemaining}s", style = TabularMetricStyle, color = MaterialTheme.colorScheme.onSurface)
+                    Text(
+                        text = when {
+                            secondsRemaining == 0 -> "Pause complete"
+                            isInhale -> "Inhale slowly..."
+                            else -> "Exhale..."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AnchorTheme.extendedColors.mutedText,
+                    )
+                }
             }
         }
 
@@ -435,19 +513,67 @@ private fun BreathPacerOverlayContent(
                 testTag = "overlay_step_back_button",
             )
             Spacer(modifier = Modifier.height(10.dp))
+            if (isCooldownActive) {
+                Text(
+                    text = "Cool-down active • Next pass in ${formatTimerMmSs(cooldownSecondsRemaining)}",
+                    style = TabularCaptionStyle.copy(fontWeight = FontWeight.Medium),
+                    color = AnchorTheme.extendedColors.alertAccent,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .testTag("overlay_cooldown_countdown"),
+                )
+            }
+            OutlinedTextField(
+                value = intentionText,
+                onValueChange = { intentionText = it },
+                singleLine = true,
+                placeholder = {
+                    Text(
+                        text = "State your intention (e.g., Reply to message, 1 tutorial)",
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                    unfocusedBorderColor = AnchorTheme.extendedColors.hairlineBorder,
+                    focusedContainerColor = AnchorTheme.extendedColors.cardBackground,
+                    unfocusedContainerColor = AnchorTheme.extendedColors.cardBackground,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp)
+                    .testTag("overlay_pass_intention_input"),
+            )
             OutlinedButton(
-                onClick = { onEnterMindfully(selectedTrigger) },
+                onClick = { onEnterMindfully(selectedTrigger, intentionText.trim()) },
+                enabled = isEnterMindfullyEnabled,
                 shape = RoundedCornerShape(100.dp),
-                border = BorderStroke(1.dp, AnchorTheme.extendedColors.hairlineBorder),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (!isEnterMindfullyEnabled) {
+                        AnchorTheme.extendedColors.hairlineBorder.copy(alpha = 0.55f)
+                    } else {
+                        AnchorTheme.extendedColors.hairlineBorder
+                    },
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(50.dp)
                     .testTag("overlay_mindful_pass_button"),
             ) {
                 Text(
-                    text = "Enter Mindfully (5m Pass)",
+                    text = "Enter Mindfully (5-Minute Pass)",
                     style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = if (!isEnterMindfullyEnabled) {
+                        AnchorTheme.extendedColors.mutedText.copy(alpha = 0.55f)
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
                 )
             }
         }

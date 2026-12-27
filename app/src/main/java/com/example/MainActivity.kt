@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.local.ThemeMode
+import com.example.data.local.UlyssesFrictionLevel
 import com.example.di.AnchorAppContainer
 import com.example.service.AnchorFocusService
 import com.example.ui.AnchorViewModel
@@ -111,7 +112,7 @@ class MainActivity : ComponentActivity() {
                                     onToggleTheme = { viewModel.toggleThemeMode(isDarkTheme) },
                                     onSelectPreset = viewModel::selectTimerPreset,
                                     onToggleUlyssesPact = viewModel::setUlyssesPactEnabled,
-                                    onToggleIroncladMode = viewModel::setIroncladModeEnabled,
+                                    onSelectUlyssesFrictionLevel = viewModel::setUlyssesFrictionLevel,
                                     onStartOrResumeTimer = viewModel::startOrResumeTimer,
                                     onPauseTimer = viewModel::pauseTimer,
                                     onEmergencyBreak = viewModel::emergencyBreakTimer,
@@ -143,9 +144,11 @@ class MainActivity : ComponentActivity() {
                                         overlay = overlay,
                                         remainingTimerSeconds = uiState.timerState.remainingSeconds,
                                         focusIntegrityStreak = uiState.interactive.focusIntegrityStreak,
-                                        isProIroncladActive = uiState.interactive.isProUnlocked &&
-                                            uiState.interactive.ulyssesPactEnabled &&
-                                            uiState.interactive.ironcladModeEnabled,
+                                        ulyssesFrictionLevel = if (uiState.interactive.ulyssesPactEnabled) {
+                                            uiState.interactive.ulyssesFrictionLevel
+                                        } else {
+                                            UlyssesFrictionLevel.MINDFUL
+                                        },
                                         initialTrigger = uiState.effectiveTriggerTag,
                                         onReturnToFocusHome = {
                                             viewModel.dismissOverlay()
@@ -160,8 +163,8 @@ class MainActivity : ComponentActivity() {
                                             viewModel.dismissOverlay()
                                             navigateToAndroidHome(this@MainActivity)
                                         },
-                                        onGrantFiveMinPass = { triggerTag, gatewayId ->
-                                            viewModel.enterMindfullyFiveMinPass(triggerTag, gatewayId)
+                                        onGrantFiveMinPass = { triggerTag, gatewayId, intention ->
+                                            viewModel.enterMindfullyFiveMinPass(triggerTag, gatewayId, intention)
                                             viewModel.dismissOverlay()
                                         },
                                         onDismiss = viewModel::dismissOverlay,

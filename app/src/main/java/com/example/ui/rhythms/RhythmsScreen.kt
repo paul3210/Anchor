@@ -271,9 +271,9 @@ fun RhythmsScreen(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = if (atFreeLimit) {
-                            "Create Custom Attention Rhythm (Pro)"
+                            "Create Custom Rhythm (Pro)"
                         } else {
-                            "Create Custom Attention Rhythm"
+                            "Create Custom Rhythm"
                         },
                         style = MaterialTheme.typography.labelLarge,
                         color = if (atFreeLimit) {
@@ -282,6 +282,7 @@ fun RhythmsScreen(
                             MaterialTheme.colorScheme.primary
                         },
                         maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -444,13 +445,16 @@ private fun RhythmScheduleCard(
 
             Spacer(modifier = Modifier.width(12.dp))
 
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp),
+            ) {
                 Text(
                     text = rhythm.title,
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    maxLines = 2,
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
@@ -482,12 +486,17 @@ private fun RhythmScheduleCard(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            val isStrictLock = rhythm.frictionLevel == AttentionRhythmItem.FRICTION_ULYSSES
+            RhythmTagPill(
+                text = if (isStrictLock) "Strict Lock" else "6s Breath",
+                isAccent = isStrictLock,
+            )
             rhythm.neuroscienceTags.forEach { tag ->
                 RhythmTagPill(text = tag)
             }
             RhythmTagPill(
                 text = "${rhythm.blockedApps.size} apps restricted",
-                isAccent = rhythm.frictionLevel == AttentionRhythmItem.FRICTION_ULYSSES,
+                isAccent = false,
             )
         }
     }

@@ -30,6 +30,8 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -47,11 +49,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ImpulseGatewayItem
 import com.example.ui.components.AnchorPrimaryButton
 import com.example.ui.components.EditorialBadge
 import com.example.ui.model.ImpulseTriggerOption
+import com.example.ui.model.formatTimerMmSs
 import com.example.ui.theme.AnchorTheme
 import com.example.ui.theme.TabularCaptionStyle
 import com.example.ui.theme.TabularMetricStyle
@@ -67,7 +71,7 @@ fun BreathPacerSheetContent(
     gatewayContext: ImpulseGatewayItem?,
     initialTrigger: String,
     onStepBack: (triggerTag: String) -> Unit,
-    onEnterMindfully: (triggerTag: String, gatewayId: String?) -> Unit,
+    onEnterMindfully: (triggerTag: String, gatewayId: String?, intention: String) -> Unit,
 ) {
     var cycleRunId by remember { mutableIntStateOf(0) }
     var secondsRemaining by remember(cycleRunId) { mutableIntStateOf(6) }
@@ -77,6 +81,29 @@ fun BreathPacerSheetContent(
             initialTrigger.ifBlank { ImpulseTriggerOption.BOREDOM.storageKey },
         )
     }
+    var intentionText by remember { mutableStateOf("") }
+    val cooldownEndMs = if (gatewayContext != null && !gatewayContext.hasActivePass()) {
+        gatewayContext.cooldownUntilMs
+    } else {
+        0L
+    }
+    var cooldownSecondsRemaining by remember(cooldownEndMs) {
+        mutableIntStateOf(
+            ((cooldownEndMs - System.currentTimeMillis()).coerceAtLeast(0L) / 1_000L).toInt(),
+        )
+    }
+
+    LaunchedEffect(cooldownEndMs) {
+        while (cooldownSecondsRemaining > 0) {
+            delay(1_000L)
+            cooldownSecondsRemaining =
+                ((cooldownEndMs - System.currentTimeMillis()).coerceAtLeast(0L) / 1_000L).toInt()
+        }
+    }
+    val isCooldownActive = cooldownSecondsRemaining > 0
+    val isBreathComplete = secondsRemaining == 0
+    val hasValidIntention = intentionText.count { !it.isWhitespace() } >= 3
+    val isEnterMindfullyEnabled = isBreathComplete && !isCooldownActive && hasValidIntention
 
     LaunchedEffect(cycleRunId) {
         secondsRemaining = 6
@@ -284,10 +311,56 @@ fun BreathPacerSheetContent(
 
         Spacer(modifier = Modifier.height(10.dp))
 
+        if (isCooldownActive) {
+            Text(
+                text = "Cool-down active • Next pass in ${formatTimerMmSs(cooldownSecondsRemaining)}",
+                style = TabularCaptionStyle.copy(fontWeight = FontWeight.Medium),
+                color = accent,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+                    .testTag("sheet_cooldown_countdown"),
+            )
+        }
+
+        OutlinedTextField(
+            value = intentionText,
+            onValueChange = { intentionText = it },
+            singleLine = true,
+            placeholder = {
+                Text(
+                    text = "State your intention (e.g., Reply to message, 1 tutorial)",
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            shape = RoundedCornerShape(14.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                unfocusedBorderColor = AnchorTheme.extendedColors.hairlineBorder,
+                focusedContainerColor = AnchorTheme.extendedColors.cardBackground,
+                unfocusedContainerColor = AnchorTheme.extendedColors.cardBackground,
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 10.dp)
+                .testTag("sheet_pass_intention_input"),
+        )
+
         OutlinedButton(
-            onClick = { onEnterMindfully(selectedTrigger, gatewayContext?.id) },
+            onClick = { onEnterMindfully(selectedTrigger, gatewayContext?.id, intentionText.trim()) },
+            enabled = isEnterMindfullyEnabled,
             shape = RoundedCornerShape(100.dp),
-            border = BorderStroke(1.dp, AnchorTheme.extendedColors.hairlineBorder),
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (!isEnterMindfullyEnabled) {
+                    AnchorTheme.extendedColors.hairlineBorder.copy(alpha = 0.55f)
+                } else {
+                    AnchorTheme.extendedColors.hairlineBorder
+                },
+            ),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(52.dp)
@@ -296,7 +369,11 @@ fun BreathPacerSheetContent(
             Text(
                 text = "Enter Mindfully (5-Minute Pass)",
                 style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = if (!isEnterMindfullyEnabled) {
+                    AnchorTheme.extendedColors.mutedText.copy(alpha = 0.55f)
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
             )
         }
     }

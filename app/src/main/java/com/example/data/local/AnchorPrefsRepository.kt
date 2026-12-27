@@ -10,6 +10,20 @@ import org.json.JSONObject
 import java.util.Calendar
 import kotlin.random.Random
 
+enum class UlyssesFrictionLevel(
+    val storageKey: String,
+    val label: String,
+) {
+    MINDFUL("MINDFUL", "Mindful"),
+    STRICT("STRICT", "Strict"),
+    IRONCLAD("IRONCLAD", "Ironclad");
+
+    companion object {
+        fun fromStorageKey(key: String?): UlyssesFrictionLevel =
+            entries.firstOrNull { it.storageKey.equals(key, ignoreCase = true) } ?: MINDFUL
+    }
+}
+
 enum class ConsistencyTier(
     val title: String,
     val minScore: Int,
@@ -53,12 +67,16 @@ data class ImpulseGatewayItem(
     val resistedCount: Int = 0,
     val packageName: String = "",
     val activePassUntilMs: Long = 0L,
+    val cooldownUntilMs: Long = 0L,
 ) {
     val isLimitReached: Boolean
         get() = opensUsed >= opensLimit
 
     fun hasActivePass(nowMs: Long = System.currentTimeMillis()): Boolean =
         activePassUntilMs > nowMs
+
+    fun hasActiveCooldown(nowMs: Long = System.currentTimeMillis()): Boolean =
+        cooldownUntilMs > nowMs && !hasActivePass(nowMs)
 }
 
 data class FocusSessionRecord(
@@ -229,6 +247,7 @@ data class AnchorInteractiveState(
     val isStreakBroken: Boolean = false,
     val isProUnlocked: Boolean = false,
     val ironcladModeEnabled: Boolean = false,
+    val ulyssesFrictionLevel: UlyssesFrictionLevel = UlyssesFrictionLevel.MINDFUL,
     val selectedPresetMinutes: Int = 25,
     val customDurationMinutes: Int = 60,
     val isCustomPresetSelected: Boolean = false,
@@ -427,6 +446,16 @@ class AnchorPrefsRepository(context: Context) {
             0
         }
 
+        val legacyIronclad = prefs.getBoolean(KEY_IRONCLAD_MODE, false)
+        val storedFrictionKey = prefs.getString(KEY_ULYSSES_FRICTION_LEVEL, null)
+        val frictionLevel = if (storedFrictionKey != null) {
+            UlyssesFrictionLevel.fromStorageKey(storedFrictionKey)
+        } else if (legacyIronclad) {
+            UlyssesFrictionLevel.IRONCLAD
+        } else {
+            UlyssesFrictionLevel.MINDFUL
+        }
+
         return AnchorInteractiveState(
             focusIntegrityStreak = prefs.getInt(KEY_STREAK, 6),
             clarityXp = prefs.getInt(KEY_CLARITY_XP, 420),
@@ -438,7 +467,8 @@ class AnchorPrefsRepository(context: Context) {
             adRestoredShieldsWeekKey = thisWeekKey,
             isStreakBroken = prefs.getBoolean(KEY_STREAK_BROKEN, false),
             isProUnlocked = prefs.getBoolean(KEY_PRO_UNLOCKED, false),
-            ironcladModeEnabled = prefs.getBoolean(KEY_IRONCLAD_MODE, false),
+            ironcladModeEnabled = frictionLevel == UlyssesFrictionLevel.IRONCLAD,
+            ulyssesFrictionLevel = frictionLevel,
             selectedPresetMinutes = prefs.getInt(KEY_PRESET_MINUTES, 25),
             customDurationMinutes = prefs.getInt(KEY_CUSTOM_MINUTES, 60),
             isCustomPresetSelected = prefs.getBoolean(KEY_IS_CUSTOM_PRESET, false),
@@ -476,7 +506,8 @@ class AnchorPrefsRepository(context: Context) {
             .putString(KEY_AD_SHIELD_WEEK_KEY, s.adRestoredShieldsWeekKey)
             .putBoolean(KEY_STREAK_BROKEN, s.isStreakBroken)
             .putBoolean(KEY_PRO_UNLOCKED, s.isProUnlocked)
-            .putBoolean(KEY_IRONCLAD_MODE, s.ironcladModeEnabled)
+            .putBoolean(KEY_IRONCLAD_MODE, s.ulyssesFrictionLevel == UlyssesFrictionLevel.IRONCLAD)
+            .putString(KEY_ULYSSES_FRICTION_LEVEL, s.ulyssesFrictionLevel.storageKey)
             .putInt(KEY_PRESET_MINUTES, s.selectedPresetMinutes)
             .putInt(KEY_CUSTOM_MINUTES, s.customDurationMinutes)
             .putBoolean(KEY_IS_CUSTOM_PRESET, s.isCustomPresetSelected)
@@ -632,15 +663,101 @@ class AnchorPrefsRepository(context: Context) {
         appLabel: String,
         nowMs: Long = System.currentTimeMillis(),
     ): Boolean {
+        return getPassExpiryTimestampForPackage(packageName, appLabel, nowMs) > nowMs
+    }
+
+    fun getPassExpiryTimestampForPackage(
+        packageName: String,
+        appLabel: String = "",
+        nowMs: Long = System.currentTimeMillis(),
+    ): Long {
         val rawPasses = prefs.getString(KEY_PACKAGE_PASSES_JSON, null)
         if (!rawPasses.isNullOrBlank() && packageName.isNotBlank()) {
             val packageExpiry = runCatching {
                 JSONObject(rawPasses).optLong(packageName, 0L)
             }.getOrDefault(0L)
-            if (packageExpiry > nowMs) return true
+            if (packageExpiry > nowMs) return packageExpiry
         }
         val matchedGateway = findGatewayForApp(packageName, appLabel)
-        return matchedGateway?.hasActivePass(nowMs) == true
+        val gwExpiry = matchedGateway?.activePassUntilMs ?: 0L
+        return if (gwExpiry > nowMs) gwExpiry else 0L
+    }
+
+    fun getPassIntentionForPackage(
+        packageName: String,
+        appLabel: String = "",
+    ): String {
+        val rawIntentions = prefs.getString(KEY_PASS_INTENTIONS_JSON, null)
+        if (!rawIntentions.isNullOrBlank()) {
+            val json = runCatching { JSONObject(rawIntentions) }.getOrNull()
+            if (json != null) {
+                if (packageName.isNotBlank()) {
+                    val pkgIntention = json.optString(packageName, "").trim()
+                    if (pkgIntention.isNotEmpty()) return pkgIntention
+                }
+                val matchedGateway = findGatewayForApp(packageName, appLabel)
+                if (matchedGateway != null && matchedGateway.packageName.isNotBlank()) {
+                    val gwIntention = json.optString(matchedGateway.packageName, "").trim()
+                    if (gwIntention.isNotEmpty()) return gwIntention
+                }
+            }
+        }
+        return prefs.getString(KEY_LAST_MINDFUL_INTENTION, "")?.trim().orEmpty()
+    }
+
+    fun getCooldownEndTimestampForPackage(
+        packageName: String,
+        appLabel: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Long {
+        val rawCooldowns = prefs.getString(KEY_PACKAGE_COOLDOWNS_JSON, null)
+        if (!rawCooldowns.isNullOrBlank() && packageName.isNotBlank()) {
+            val cooldownEnd = runCatching {
+                JSONObject(rawCooldowns).optLong(packageName, 0L)
+            }.getOrDefault(0L)
+            if (cooldownEnd > nowMs) return cooldownEnd
+        }
+        val matchedGateway = findGatewayForApp(packageName, appLabel)
+        val gwCooldown = matchedGateway?.cooldownUntilMs ?: 0L
+        return if (gwCooldown > nowMs) gwCooldown else 0L
+    }
+
+    fun todayDateKey(nowMs: Long = System.currentTimeMillis()): String {
+        val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
+        return "%04d-%02d-%02d".format(
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH) + 1,
+            cal.get(Calendar.DAY_OF_MONTH),
+        )
+    }
+
+    fun getDailyInterceptCount(
+        packageOrGatewayKey: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Int {
+        val key = dailyOpensPrefKey(packageOrGatewayKey, nowMs)
+        return prefs.getInt(key, 0).coerceAtLeast(0)
+    }
+
+    fun incrementDailyInterceptCount(
+        packageOrGatewayKey: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Int {
+        val key = dailyOpensPrefKey(packageOrGatewayKey, nowMs)
+        val next = prefs.getInt(key, 0).coerceAtLeast(0) + 1
+        prefs.edit().putInt(key, next).commit()
+        return next
+    }
+
+    fun pauseSecondsForDailyCount(openNumber: Int): Int = when {
+        openNumber <= 1 -> 6
+        openNumber == 2 -> 12
+        else -> 20
+    }
+
+    private fun dailyOpensPrefKey(packageOrGatewayKey: String, nowMs: Long): String {
+        val cleanKey = packageOrGatewayKey.trim().ifBlank { "default" }
+        return "${KEY_DAILY_OPENS_PREFIX}${cleanKey}_${todayDateKey(nowMs)}"
     }
 
     fun findGatewayForApp(packageName: String, appLabel: String): ImpulseGatewayItem? {
@@ -658,7 +775,11 @@ class AnchorPrefsRepository(context: Context) {
         }
     }
 
-    fun findActiveRhythmForApp(appLabel: String, packageName: String, nowMs: Long = System.currentTimeMillis()): AttentionRhythmItem? {
+    fun isRhythmWithinWindowNow(
+        rhythm: AttentionRhythmItem,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        if (!rhythm.isEnabled) return false
         val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
         val dayIndex = when (cal.get(Calendar.DAY_OF_WEEK)) {
             Calendar.MONDAY -> 0
@@ -669,21 +790,28 @@ class AnchorPrefsRepository(context: Context) {
             Calendar.SATURDAY -> 5
             else -> 6
         }
+        if (dayIndex !in rhythm.daysActive) return false
         val nowMinutes = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        val startMin = rhythm.startHour * 60 + rhythm.startMinute
+        val endMin = rhythm.endHour * 60 + rhythm.endMinute
+        return if (endMin >= startMin) {
+            nowMinutes in startMin until endMin
+        } else {
+            // Overnight window (e.g., 10:00 PM - 7:00 AM)
+            nowMinutes >= startMin || nowMinutes < endMin
+        }
+    }
+
+    fun findAnyActiveRhythmNow(nowMs: Long = System.currentTimeMillis()): AttentionRhythmItem? {
+        return _state.value.rhythms.firstOrNull { isRhythmWithinWindowNow(it, nowMs) }
+    }
+
+    fun findActiveRhythmForApp(appLabel: String, packageName: String, nowMs: Long = System.currentTimeMillis()): AttentionRhythmItem? {
         val lowerPkg = packageName.lowercase()
         val lowerLabel = appLabel.lowercase()
 
         return _state.value.rhythms.firstOrNull { rhythm ->
-            if (!rhythm.isEnabled || dayIndex !in rhythm.daysActive) return@firstOrNull false
-            val startMin = rhythm.startHour * 60 + rhythm.startMinute
-            val endMin = rhythm.endHour * 60 + rhythm.endMinute
-            val withinWindow = if (endMin >= startMin) {
-                nowMinutes in startMin until endMin
-            } else {
-                // Overnight window (e.g., 10:00 PM - 7:00 AM)
-                nowMinutes >= startMin || nowMinutes < endMin
-            }
-            if (!withinWindow) return@firstOrNull false
+            if (!isRhythmWithinWindowNow(rhythm, nowMs)) return@firstOrNull false
 
             rhythm.blockedApps.any { blocked ->
                 val b = blocked.lowercase()
@@ -725,18 +853,18 @@ class AnchorPrefsRepository(context: Context) {
         updateAndPersist { it.copy(ulyssesPactEnabled = enabled) }
     }
 
-    fun setIroncladModeEnabled(enabled: Boolean) {
+    fun setUlyssesFrictionLevel(level: UlyssesFrictionLevel) {
         updateAndPersist { current ->
-            if (!current.isProUnlocked) current else current.copy(ironcladModeEnabled = enabled)
+            current.copy(
+                ulyssesFrictionLevel = level,
+                ironcladModeEnabled = level == UlyssesFrictionLevel.IRONCLAD,
+            )
         }
     }
 
     fun setProUnlocked(unlocked: Boolean) {
         updateAndPersist { current ->
-            current.copy(
-                isProUnlocked = unlocked,
-                ironcladModeEnabled = if (unlocked) current.ironcladModeEnabled else false,
-            )
+            current.copy(isProUnlocked = unlocked)
         }
     }
 
@@ -785,10 +913,13 @@ class AnchorPrefsRepository(context: Context) {
         gatewayId: String?,
         minutesDeducted: Int = 5,
         packageName: String = "",
+        intention: String = "",
     ) {
         val now = System.currentTimeMillis()
-        val passExpiry = now + minutesDeducted * 60_000L
+        val passExpiryTimestamp = now + (minutesDeducted * 60 * 1000L)
+        val cooldownEndTimestamp = now + ((minutesDeducted + MANDATORY_COOLDOWN_MINUTES) * 60 * 1000L)
         var resolvedPackageName = packageName.trim()
+        val cleanIntention = intention.trim()
 
         updateAndPersist { current ->
             val updatedTriggers = current.triggerCounts.toMutableMap().apply {
@@ -800,7 +931,11 @@ class AnchorPrefsRepository(context: Context) {
                         if (resolvedPackageName.isBlank() && gw.packageName.isNotBlank()) {
                             resolvedPackageName = gw.packageName
                         }
-                        gw.copy(opensUsed = gw.opensUsed + 1, activePassUntilMs = passExpiry)
+                        gw.copy(
+                            opensUsed = gw.opensUsed + 1,
+                            activePassUntilMs = passExpiryTimestamp,
+                            cooldownUntilMs = cooldownEndTimestamp,
+                        )
                     } else {
                         gw
                     }
@@ -817,17 +952,33 @@ class AnchorPrefsRepository(context: Context) {
             )
         }
 
+        val editor = prefs.edit()
+            .putString(KEY_GATEWAYS, serializeGateways(_state.value.gateways))
+            .putString(KEY_LAST_MINDFUL_INTENTION, cleanIntention)
+
         if (resolvedPackageName.isNotBlank()) {
-            val existingRaw = prefs.getString(KEY_PACKAGE_PASSES_JSON, null)
-            val obj = runCatching {
-                if (existingRaw.isNullOrBlank()) JSONObject() else JSONObject(existingRaw)
+            val existingPassesRaw = prefs.getString(KEY_PACKAGE_PASSES_JSON, null)
+            val passesObj = runCatching {
+                if (existingPassesRaw.isNullOrBlank()) JSONObject() else JSONObject(existingPassesRaw)
             }.getOrElse { JSONObject() }
-            obj.put(resolvedPackageName, passExpiry)
-            prefs.edit().putString(KEY_PACKAGE_PASSES_JSON, obj.toString()).commit()
-        } else {
-            // Ensure gateways JSON is also flushed immediately before service resumes monitoring
-            prefs.edit().putString(KEY_GATEWAYS, serializeGateways(_state.value.gateways)).commit()
+            passesObj.put(resolvedPackageName, passExpiryTimestamp)
+            editor.putString(KEY_PACKAGE_PASSES_JSON, passesObj.toString())
+
+            val existingCooldownsRaw = prefs.getString(KEY_PACKAGE_COOLDOWNS_JSON, null)
+            val cooldownsObj = runCatching {
+                if (existingCooldownsRaw.isNullOrBlank()) JSONObject() else JSONObject(existingCooldownsRaw)
+            }.getOrElse { JSONObject() }
+            cooldownsObj.put(resolvedPackageName, cooldownEndTimestamp)
+            editor.putString(KEY_PACKAGE_COOLDOWNS_JSON, cooldownsObj.toString())
+
+            val existingIntentionsRaw = prefs.getString(KEY_PASS_INTENTIONS_JSON, null)
+            val intentionsObj = runCatching {
+                if (existingIntentionsRaw.isNullOrBlank()) JSONObject() else JSONObject(existingIntentionsRaw)
+            }.getOrElse { JSONObject() }
+            intentionsObj.put(resolvedPackageName, cleanIntention)
+            editor.putString(KEY_PASS_INTENTIONS_JSON, intentionsObj.toString())
         }
+        editor.commit()
     }
 
     fun addGateway(
@@ -943,7 +1094,8 @@ class AnchorPrefsRepository(context: Context) {
                     .put("category", item.category)
                     .put("resistedCount", item.resistedCount)
                     .put("packageName", item.packageName)
-                    .put("activePassUntilMs", item.activePassUntilMs),
+                    .put("activePassUntilMs", item.activePassUntilMs)
+                    .put("cooldownUntilMs", item.cooldownUntilMs),
             )
         }
         return array.toString()
@@ -964,6 +1116,7 @@ class AnchorPrefsRepository(context: Context) {
                         resistedCount = obj.optInt("resistedCount", 0),
                         packageName = obj.optString("packageName", ""),
                         activePassUntilMs = obj.optLong("activePassUntilMs", 0L),
+                        cooldownUntilMs = obj.optLong("cooldownUntilMs", 0L),
                     ),
                 )
             }
@@ -1101,6 +1254,7 @@ class AnchorPrefsRepository(context: Context) {
         private const val KEY_STREAK_BROKEN = "is_streak_broken"
         private const val KEY_PRO_UNLOCKED = "is_pro_unlocked"
         private const val KEY_IRONCLAD_MODE = "ironclad_mode_enabled"
+        private const val KEY_ULYSSES_FRICTION_LEVEL = "ulysses_friction_level"
         private const val KEY_PRESET_MINUTES = "selected_preset_minutes"
         private const val KEY_CUSTOM_MINUTES = "custom_duration_minutes"
         private const val KEY_IS_CUSTOM_PRESET = "is_custom_preset_selected"
@@ -1121,6 +1275,11 @@ class AnchorPrefsRepository(context: Context) {
         private const val KEY_TIMER_IS_BREAK = "timer_is_break"
         private const val KEY_BREAK_END_EPOCH_MS = "break_timer_end_epoch_ms"
         private const val KEY_PACKAGE_PASSES_JSON = "package_active_passes_json"
+        private const val KEY_PACKAGE_COOLDOWNS_JSON = "package_cooldowns_json"
+        private const val KEY_PASS_INTENTIONS_JSON = "package_pass_intentions_json"
+        private const val KEY_LAST_MINDFUL_INTENTION = "last_mindful_pass_intention"
+        private const val KEY_DAILY_OPENS_PREFIX = "daily_opens_"
+        private const val MANDATORY_COOLDOWN_MINUTES = 15
         private const val KEY_GUEST_FOCUS_ID = "guest_focus_id"
         private const val KEY_DISPLAY_NAME = "profile_display_name"
         private const val KEY_IS_GOOGLE_LINKED = "is_google_account_linked"

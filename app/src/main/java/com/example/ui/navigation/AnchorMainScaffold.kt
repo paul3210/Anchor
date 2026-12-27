@@ -47,6 +47,7 @@ import com.example.R
 import com.example.audio.SoundscapeEngine
 import com.example.data.local.AttentionRhythmItem
 import com.example.data.local.PsychologyBlueprint
+import com.example.data.local.UlyssesFrictionLevel
 import com.example.ui.AnchorUiState
 import com.example.ui.circle.CircleScreen
 import com.example.ui.home.AnchorHomeScreen
@@ -74,12 +75,12 @@ fun AnchorMainScaffold(
     onToggleTheme: () -> Unit,
     onSelectPreset: (minutes: Int, isCustom: Boolean) -> Unit,
     onToggleUlyssesPact: (Boolean) -> Unit,
-    onToggleIroncladMode: (Boolean) -> Unit,
+    onSelectUlyssesFrictionLevel: (UlyssesFrictionLevel) -> Unit,
     onStartOrResumeTimer: () -> Unit,
     onPauseTimer: () -> Unit,
     onEmergencyBreak: () -> Unit,
     onResistImpulse: (triggerTag: String, gatewayId: String?) -> Unit,
-    onEnterMindfully: (triggerTag: String, gatewayId: String?) -> Unit,
+    onEnterMindfully: (triggerTag: String, gatewayId: String?, intention: String) -> Unit,
     onAddGateway: (name: String, limit: Int, packageName: String) -> Unit,
     onRemoveGateway: (id: String) -> Unit,
     onSetProUnlocked: (Boolean) -> Unit,
@@ -164,7 +165,7 @@ fun AnchorMainScaffold(
                             onToggleTheme = onToggleTheme,
                             onSelectPreset = onSelectPreset,
                             onToggleUlyssesPact = onToggleUlyssesPact,
-                            onToggleIroncladMode = onToggleIroncladMode,
+                            onSelectUlyssesFrictionLevel = onSelectUlyssesFrictionLevel,
                             onStartOrResumeTimer = onStartOrResumeTimer,
                             onPauseTimer = onPauseTimer,
                             onEmergencyBreak = onEmergencyBreak,

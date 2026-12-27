@@ -1,12 +1,16 @@
 package com.example.service
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import com.example.data.local.AnchorPrefsRepository
+import com.example.data.local.AttentionRhythmItem
+import com.example.data.local.UlyssesFrictionLevel
 import com.example.notifications.DoomscrollNotifier
 import com.example.ui.overlays.ActiveInterceptionOverlay
 import com.example.ui.overlays.navigateToAndroidHome
@@ -29,6 +33,8 @@ class AnchorAccessibilityService : AccessibilityService() {
     private var trackedAppLabel: String? = null
     private var trackedStartTimeMs: Long = 0L
     private var doomscrollAlertSentForSession: Boolean = false
+    private var lastRestrictedPackage: String? = null
+    private val passReminderRunnables = mutableMapOf<String, Pair<Long, Runnable>>()
 
     private val doomscrollCheckRunnable = object : Runnable {
         override fun run() {
@@ -50,29 +56,133 @@ class AnchorAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        serviceInfo = (serviceInfo ?: AccessibilityServiceInfo()).apply {
+            eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
+                AccessibilityEvent.TYPE_WINDOWS_CHANGED
+            feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
+            notificationTimeout = 100
+        }
         prefsRepository = AnchorPrefsRepository(applicationContext)
         overlayManager = OverlayManager(applicationContext)
         DoomscrollNotifier.ensureChannel(applicationContext)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
-        val pkgName = event.packageName?.toString()?.takeIf { it.isNotBlank() } ?: return
-
-        // Ignore events from Anchor itself, SystemUI, the default home launcher, keyboards, or Settings
-        // without tearing down an active overlay, preventing window-event flicker loops.
-        if (shouldIgnorePackage(pkgName)) {
+        if (event == null) return
+        val eventType = event.eventType
+        if (eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        ) {
             return
+        }
+
+        val isPipWindowChange = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED &&
+            (event.windowChanges and AccessibilityEvent.WINDOWS_CHANGE_PIP) != 0
+
+        val rawPkgName = event.packageName?.toString()?.takeIf { it.isNotBlank() }
+        val pkgName = when {
+            rawPkgName != null && !shouldIgnorePackage(rawPkgName) -> rawPkgName
+            isPipWindowChange -> lastRestrictedPackage
+            else -> return
+        } ?: return
+
+        prefsRepository.reloadFromPrefs()
+        val appLabel = resolveAppLabel(pkgName)
+        val isUlyssesTimerActive = prefsRepository.isUlyssesPactTimerActiveNow()
+        val activeScheduleRhythm = prefsRepository.findAnyActiveRhythmNow()
+        val state = prefsRepository.state.value
+
+        // Settings Tamper Shield: cover com.android.settings during an active Ulysses Pact
+        // or active Attention Rhythm schedule so permissions cannot be revoked mid-session.
+        if (pkgName == SETTINGS_PACKAGE_NAME) {
+            if (!isUlyssesTimerActive && activeScheduleRhythm == null) {
+                overlayManager.dismiss()
+                resetDoomscrollTracking()
+                return
+            }
+            if (overlayManager.isShowing && overlayManager.activePackageName == pkgName) {
+                return
+            }
+            if (!BlockerPermissionHelper.isOverlayPermissionGranted(applicationContext)) {
+                return
+            }
+
+            val effectiveFriction = when {
+                isUlyssesTimerActive -> state.ulyssesFrictionLevel
+                activeScheduleRhythm?.frictionLevel == AttentionRhythmItem.FRICTION_ULYSSES ->
+                    UlyssesFrictionLevel.STRICT
+                else -> UlyssesFrictionLevel.MINDFUL
+            }
+            val remainingProvider: () -> Int = {
+                prefsRepository.reloadFromPrefs()
+                if (prefsRepository.isUlyssesPactTimerActiveNow()) {
+                    prefsRepository.remainingTimerSecondsNow()
+                } else {
+                    prefsRepository.findAnyActiveRhythmNow()
+                        ?.let { prefsRepository.remainingRhythmSeconds(it) }
+                        ?: 0
+                }
+            }
+
+            overlayManager.show(
+                targetPackageName = pkgName,
+                overlay = ActiveInterceptionOverlay.UlyssesFocus(targetAppName = "Device Settings"),
+                initialRemainingSeconds = remainingProvider(),
+                remainingSecondsProvider = remainingProvider,
+                focusIntegrityStreak = state.focusIntegrityStreak,
+                ulyssesFrictionLevel = effectiveFriction,
+                initialTrigger = state.activeTriggerTag,
+                isDarkTheme = prefsRepository.isDarkThemeSnapshot(),
+                onReturnToFocusHome = { performHomeAction() },
+                onEmergencyBreakConfirmed = {
+                    prefsRepository.emergencyBreakFromService()
+                    if (!isUlyssesTimerActive && activeScheduleRhythm != null) {
+                        performHomeAction()
+                    }
+                },
+                    onStepBackWithXp = { triggerTag, gatewayId ->
+                        prefsRepository.recordResistedImpulse(triggerTag, gatewayId, xpAwarded = 15)
+                        performHomeAction()
+                    },
+                    onGrantFiveMinPass = { _, _, _ -> performHomeAction() },
+                    onDismissRequested = { performHomeAction() },
+                )
+            return
+        }
+
+        val gateway = prefsRepository.findGatewayForApp(pkgName, appLabel)
+        val activeRhythm = prefsRepository.findActiveRhythmForApp(appLabel, pkgName)
+        val isTrackedSocial = prefsRepository.isTrackedSocialPackage(pkgName, appLabel)
+        val isRestrictedByTimer = isUlyssesTimerActive && (gateway != null || activeRhythm != null || isTrackedSocial)
+
+        // Track the most recent restricted package so PiP / multi-window shifts (WINDOWS_CHANGE_PIP)
+        // can immediately re-intercept even when Android omits the PiP event's packageName.
+        if (gateway != null || activeRhythm != null || isTrackedSocial) {
+            lastRestrictedPackage = pkgName
         }
 
         // Check SharedPreferences BEFORE evaluating restricted apps:
         // if a break timer is active OR the foreground package has an unexpired 5m Mindful Pass,
         // remove any active overlay and immediately return.
-        prefsRepository.reloadFromPrefs()
-        val appLabel = resolveAppLabel(pkgName)
         if (prefsRepository.isBreakTimerActiveNow() ||
             prefsRepository.hasActivePassForPackage(pkgName, appLabel)
         ) {
+            val activeExpiry = prefsRepository.getPassExpiryTimestampForPackage(pkgName, appLabel)
+            if (activeExpiry > System.currentTimeMillis() && !isUlyssesTimerActive) {
+                val scheduled = passReminderRunnables[pkgName]
+                if (scheduled == null || scheduled.first != activeExpiry) {
+                    val remainingToWarningMs = activeExpiry - 60_000L - System.currentTimeMillis()
+                    if (remainingToWarningMs > 0L) {
+                        scheduleMindfulPassReminder(
+                            packageName = pkgName,
+                            appLabel = appLabel,
+                            intention = prefsRepository.getPassIntentionForPackage(pkgName, appLabel),
+                            delayMs = remainingToWarningMs,
+                        )
+                    }
+                }
+            }
             overlayManager.dismiss()
             resetDoomscrollTracking()
             return
@@ -84,7 +194,6 @@ class AnchorAccessibilityService : AccessibilityService() {
         }
 
         // Track continuous foreground time for 45-minute Doomscroll Pattern Interrupter
-        val isTrackedSocial = prefsRepository.isTrackedSocialPackage(pkgName, appLabel)
         if (isTrackedSocial) {
             if (trackedPackage != pkgName) {
                 trackedPackage = pkgName
@@ -102,15 +211,14 @@ class AnchorAccessibilityService : AccessibilityService() {
             return
         }
 
-        val state = prefsRepository.state.value
-        val gateway = prefsRepository.findGatewayForApp(pkgName, appLabel)
-        val activeRhythm = prefsRepository.findActiveRhythmForApp(appLabel, pkgName)
-        val isUlyssesTimerActive = prefsRepository.isUlyssesPactTimerActiveNow()
-        val isRestrictedByTimer = isUlyssesTimerActive && (gateway != null || activeRhythm != null || isTrackedSocial)
-
         // Rule A — Active Ulysses Pact or Active Attention Rhythm
         if (isRestrictedByTimer || activeRhythm != null) {
-            val isIronclad = state.isProUnlocked && state.ulyssesPactEnabled && state.ironcladModeEnabled
+            val effectiveFriction = when {
+                isUlyssesTimerActive -> state.ulyssesFrictionLevel
+                activeRhythm?.frictionLevel == AttentionRhythmItem.FRICTION_ULYSSES ->
+                    UlyssesFrictionLevel.STRICT
+                else -> UlyssesFrictionLevel.MINDFUL
+            }
             val remainingProvider: () -> Int = {
                 prefsRepository.reloadFromPrefs()
                 if (prefsRepository.isUlyssesPactTimerActiveNow()) {
@@ -127,7 +235,7 @@ class AnchorAccessibilityService : AccessibilityService() {
                 initialRemainingSeconds = initialRemaining,
                 remainingSecondsProvider = remainingProvider,
                 focusIntegrityStreak = state.focusIntegrityStreak,
-                isProIroncladActive = isIronclad,
+                ulyssesFrictionLevel = effectiveFriction,
                 initialTrigger = state.activeTriggerTag,
                 isDarkTheme = prefsRepository.isDarkThemeSnapshot(),
                 onReturnToFocusHome = { performHomeAction() },
@@ -136,12 +244,18 @@ class AnchorAccessibilityService : AccessibilityService() {
                     prefsRepository.recordResistedImpulse(triggerTag, gatewayId, xpAwarded = 15)
                     performHomeAction()
                 },
-                onGrantFiveMinPass = { triggerTag, gatewayId ->
+                onGrantFiveMinPass = { triggerTag, gatewayId, intention ->
                     prefsRepository.recordMindfulPass(
                         triggerTag = triggerTag,
                         gatewayId = gatewayId,
                         minutesDeducted = 5,
                         packageName = pkgName,
+                        intention = intention,
+                    )
+                    scheduleMindfulPassReminder(
+                        packageName = pkgName,
+                        appLabel = appLabel,
+                        intention = intention,
                     )
                 },
                 onDismissRequested = { performHomeAction() },
@@ -150,7 +264,55 @@ class AnchorAccessibilityService : AccessibilityService() {
         }
 
         if (gateway == null) {
-            overlayManager.dismiss()
+            if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                overlayManager.dismiss()
+            }
+            return
+        }
+
+        val cooldownEndTimestamp = prefsRepository.getCooldownEndTimestampForPackage(pkgName, appLabel)
+
+        // Mandatory 15-minute pass cool-down lockout (after 5-minute Mindful Pass expires)
+        if (cooldownEndTimestamp > System.currentTimeMillis()) {
+            if (!overlayManager.canAcceptNewOverlay(pkgName)) return
+            val openNumber = prefsRepository.incrementDailyInterceptCount(gateway.packageName.ifBlank { pkgName })
+            val pauseSeconds = prefsRepository.pauseSecondsForDailyCount(openNumber)
+            overlayManager.show(
+                targetPackageName = pkgName,
+                overlay = ActiveInterceptionOverlay.BreathPacer(
+                    gateway = gateway,
+                    cooldownEndTimestampMs = cooldownEndTimestamp,
+                    dailyOpenNumber = openNumber,
+                    pauseDurationSeconds = pauseSeconds,
+                ),
+                initialRemainingSeconds = 0,
+                remainingSecondsProvider = { 0 },
+                focusIntegrityStreak = state.focusIntegrityStreak,
+                ulyssesFrictionLevel = UlyssesFrictionLevel.MINDFUL,
+                initialTrigger = state.activeTriggerTag,
+                isDarkTheme = prefsRepository.isDarkThemeSnapshot(),
+                onReturnToFocusHome = { performHomeAction() },
+                onEmergencyBreakConfirmed = {},
+                onStepBackWithXp = { triggerTag, gatewayId ->
+                    prefsRepository.recordResistedImpulse(triggerTag, gatewayId, xpAwarded = 15)
+                    performHomeAction()
+                },
+                onGrantFiveMinPass = { triggerTag, gatewayId, intention ->
+                    prefsRepository.recordMindfulPass(
+                        triggerTag = triggerTag,
+                        gatewayId = gatewayId,
+                        minutesDeducted = 5,
+                        packageName = pkgName,
+                        intention = intention,
+                    )
+                    scheduleMindfulPassReminder(
+                        packageName = pkgName,
+                        appLabel = appLabel,
+                        intention = intention,
+                    )
+                },
+                onDismissRequested = { performHomeAction() },
+            )
             return
         }
 
@@ -162,7 +324,7 @@ class AnchorAccessibilityService : AccessibilityService() {
                 initialRemainingSeconds = 0,
                 remainingSecondsProvider = { 0 },
                 focusIntegrityStreak = state.focusIntegrityStreak,
-                isProIroncladActive = false,
+                ulyssesFrictionLevel = UlyssesFrictionLevel.MINDFUL,
                 initialTrigger = state.activeTriggerTag,
                 isDarkTheme = prefsRepository.isDarkThemeSnapshot(),
                 onReturnToFocusHome = { performHomeAction() },
@@ -171,12 +333,18 @@ class AnchorAccessibilityService : AccessibilityService() {
                     prefsRepository.recordResistedImpulse(triggerTag, gatewayId, xpAwarded = 15)
                     performHomeAction()
                 },
-                onGrantFiveMinPass = { triggerTag, gatewayId ->
+                onGrantFiveMinPass = { triggerTag, gatewayId, intention ->
                     prefsRepository.recordMindfulPass(
                         triggerTag = triggerTag,
                         gatewayId = gatewayId,
                         minutesDeducted = 5,
                         packageName = pkgName,
+                        intention = intention,
+                    )
+                    scheduleMindfulPassReminder(
+                        packageName = pkgName,
+                        appLabel = appLabel,
+                        intention = intention,
                     )
                 },
                 onDismissRequested = { performHomeAction() },
@@ -185,13 +353,21 @@ class AnchorAccessibilityService : AccessibilityService() {
         }
 
         // Rule B — Impulse Gateway App (Under Daily Limit)
+        if (!overlayManager.canAcceptNewOverlay(pkgName)) return
+        val openNumber = prefsRepository.incrementDailyInterceptCount(gateway.packageName.ifBlank { pkgName })
+        val pauseSeconds = prefsRepository.pauseSecondsForDailyCount(openNumber)
         overlayManager.show(
             targetPackageName = pkgName,
-            overlay = ActiveInterceptionOverlay.BreathPacer(gateway = gateway),
+            overlay = ActiveInterceptionOverlay.BreathPacer(
+                gateway = gateway,
+                cooldownEndTimestampMs = 0L,
+                dailyOpenNumber = openNumber,
+                pauseDurationSeconds = pauseSeconds,
+            ),
             initialRemainingSeconds = 0,
             remainingSecondsProvider = { 0 },
             focusIntegrityStreak = state.focusIntegrityStreak,
-            isProIroncladActive = false,
+            ulyssesFrictionLevel = UlyssesFrictionLevel.MINDFUL,
             initialTrigger = state.activeTriggerTag,
             isDarkTheme = prefsRepository.isDarkThemeSnapshot(),
             onReturnToFocusHome = { performHomeAction() },
@@ -200,19 +376,64 @@ class AnchorAccessibilityService : AccessibilityService() {
                 prefsRepository.recordResistedImpulse(triggerTag, gatewayId, xpAwarded = 15)
                 performHomeAction()
             },
-            onGrantFiveMinPass = { triggerTag, gatewayId ->
+            onGrantFiveMinPass = { triggerTag, gatewayId, intention ->
                 prefsRepository.recordMindfulPass(
                     triggerTag = triggerTag,
                     gatewayId = gatewayId,
                     minutesDeducted = 5,
                     packageName = pkgName,
+                    intention = intention,
+                )
+                scheduleMindfulPassReminder(
+                    packageName = pkgName,
+                    appLabel = appLabel,
+                    intention = intention,
                 )
             },
             onDismissRequested = { performHomeAction() },
         )
     }
 
+    private fun scheduleMindfulPassReminder(
+        packageName: String,
+        appLabel: String,
+        intention: String,
+        delayMs: Long = MINDFUL_PASS_REMINDER_DELAY_MS,
+    ) {
+        val expectedExpiryMs = prefsRepository.getPassExpiryTimestampForPackage(packageName, appLabel)
+        if (expectedExpiryMs <= System.currentTimeMillis()) return
+
+        passReminderRunnables.remove(packageName)?.second?.let { mainHandler.removeCallbacks(it) }
+
+        val runnable = Runnable {
+            passReminderRunnables.remove(packageName)
+            prefsRepository.reloadFromPrefs()
+            val currentExpiryMs = prefsRepository.getPassExpiryTimestampForPackage(packageName, appLabel)
+            if (currentExpiryMs > System.currentTimeMillis() &&
+                currentExpiryMs == expectedExpiryMs &&
+                !prefsRepository.isUlyssesPactTimerActiveNow()
+            ) {
+                val resolvedIntention = intention.trim()
+                    .ifBlank { prefsRepository.getPassIntentionForPackage(packageName, appLabel) }
+                DoomscrollNotifier.sendMindfulPassOneMinuteWarning(
+                    context = applicationContext,
+                    intention = resolvedIntention,
+                )
+            }
+        }
+        passReminderRunnables[packageName] = expectedExpiryMs to runnable
+        mainHandler.postDelayed(runnable, delayMs)
+    }
+
+    private fun clearPassReminderCallbacks() {
+        passReminderRunnables.values.forEach { (_, runnable) ->
+            mainHandler.removeCallbacks(runnable)
+        }
+        passReminderRunnables.clear()
+    }
+
     private fun performHomeAction() {
+        lastRestrictedPackage = null
         val handled = performGlobalAction(GLOBAL_ACTION_HOME)
         if (!handled) {
             navigateToAndroidHome(applicationContext)
@@ -225,6 +446,7 @@ class AnchorAccessibilityService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         resetDoomscrollTracking()
+        clearPassReminderCallbacks()
         if (::overlayManager.isInitialized) {
             overlayManager.dismiss()
         }
@@ -233,6 +455,7 @@ class AnchorAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         resetDoomscrollTracking()
+        clearPassReminderCallbacks()
         if (::overlayManager.isInitialized) {
             overlayManager.dismiss()
         }
@@ -250,7 +473,6 @@ class AnchorAccessibilityService : AccessibilityService() {
     private fun shouldIgnorePackage(pkgName: String): Boolean {
         if (pkgName == applicationContext.packageName) return true
         if (pkgName == "com.android.systemui") return true
-        if (pkgName == "com.android.settings") return true
         if (pkgName.contains("inputmethod", ignoreCase = true)) return true
         if (pkgName.contains("keyboard", ignoreCase = true)) return true
         if (isHomeLauncher(pkgName)) return true
@@ -276,7 +498,9 @@ class AnchorAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        private const val SETTINGS_PACKAGE_NAME = "com.android.settings"
         private const val DOOMSCROLL_THRESHOLD_MS = 45L * 60L * 1_000L
+        private const val MINDFUL_PASS_REMINDER_DELAY_MS = 240_000L
         private const val CHECK_INTERVAL_MS = 60L * 1_000L
     }
 }
