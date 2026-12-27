@@ -25,12 +25,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PhonelinkLock
+import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.VolumeOff
 import androidx.compose.material.icons.outlined.WorkspacePremium
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -46,6 +50,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -64,10 +69,14 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
-import com.example.audio.SoundscapeEngine
+import com.example.audio.FocusSoundscapeEngine
+import com.example.audio.FocusSoundscapeOption
 import com.example.data.local.AnchorInteractiveState
 import com.example.data.local.ImpulseGatewayItem
+import com.example.data.usage.AppUsageEntry
+import com.example.data.usage.DailyUsageBucket
 import com.example.data.usage.UsageInsightsSnapshot
 import com.example.data.usage.UsageStatsHelper
 import com.example.ui.components.AnchorCard
@@ -84,16 +93,17 @@ import com.example.ui.theme.TabularMetricStyle
 fun InsightsScreen(
     interactive: AnchorInteractiveState,
     dailyBudgetMinutes: Int,
-    soundscapeEngine: SoundscapeEngine,
     onSetProUnlocked: (Boolean) -> Unit,
+    onNavigateToFocusHome: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var isWeekly by remember { mutableStateOf(false) }
-    var refreshTick by remember { mutableStateOf(0) }
+    var refreshTick by remember { mutableIntStateOf(0) }
     var snapshot by remember { mutableStateOf(UsageInsightsSnapshot.fallbackPreview(isWeekly = false)) }
     var showPaywallSheet by remember { mutableStateOf(false) }
+    val activeSoundscape by FocusSoundscapeEngine.activeSoundscape.collectAsStateWithLifecycle()
 
     // Re-check Usage Access permission automatically when returning from Android Settings
     DisposableEffect(lifecycleOwner) {
@@ -108,6 +118,27 @@ fun InsightsScreen(
 
     LaunchedEffect(isWeekly, refreshTick) {
         snapshot = UsageStatsHelper.loadUsageInsights(context, isWeekly)
+    }
+
+    val focusMinutesByDay = remember(interactive.recentSessions) {
+        interactive.recentSessions.groupBy { record ->
+            UsageInsightsSnapshot.dateKeyForTimestamp(record.completedAtMs)
+        }.mapValues { (_, records) ->
+            records.sumOf { it.durationMinutes }
+        }
+    }
+
+    val sampleFocusByDay = remember(snapshot.dailyBuckets, focusMinutesByDay) {
+        val fallbackPattern = listOf(45, 30, 60, 25, 50, 40, 35)
+        snapshot.dailyBuckets.mapIndexed { index, bucket ->
+            val recorded = focusMinutesByDay[bucket.dateKey] ?: 0
+            val minutes = if (snapshot.isPermissionGranted) {
+                recorded
+            } else {
+                maxOf(recorded, fallbackPattern.getOrElse(index) { 30 })
+            }
+            bucket.dateKey to minutes
+        }.toMap()
     }
 
     val periodBudget = if (isWeekly) dailyBudgetMinutes * 7 else dailyBudgetMinutes
@@ -125,15 +156,6 @@ fun InsightsScreen(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Usage Access Privacy Banner (shown when permission not yet granted)
-            if (!snapshot.isPermissionGranted) {
-                item {
-                    UsageAccessBanner(
-                        onGrantClick = { UsageStatsHelper.openUsageAccessSettings(context) },
-                    )
-                }
-            }
-
             // Header + Today / Week Segmented Toggle
             item {
                 Text(
@@ -158,6 +180,29 @@ fun InsightsScreen(
                     isWeekly = isWeekly,
                     onSelect = { isWeekly = it },
                 )
+            }
+
+            // Top Insights Summary Card (shows Sample Preview + 1-tap Connect button until Usage Access is granted)
+            item {
+                InsightsSummaryCard(
+                    snapshot = snapshot,
+                    periodBudget = periodBudget,
+                    periodResisted = periodResisted,
+                    resistanceRatePercent = interactive.impulseResistanceRatePercent,
+                    isWeekly = isWeekly,
+                    onConnectUsageAccess = { UsageStatsHelper.openUsageAccessSettings(context) },
+                )
+            }
+
+            // 7-Day Sage & Gold Bar Chart under Week toggle
+            if (isWeekly) {
+                item {
+                    WeeklySageGoldChartCard(
+                        dailyBuckets = snapshot.dailyBuckets,
+                        focusMinutesByDateKey = sampleFocusByDay,
+                        isSamplePreview = !snapshot.isPermissionGranted,
+                    )
+                }
             }
 
             // 2x2 Diagnostic Grid
@@ -205,7 +250,7 @@ fun InsightsScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         DiagnosticCard(
-                            title = "Resisted Impulses",
+                            title = "Resisted Opens",
                             value = periodResisted.toString(),
                             subtitle = "${interactive.impulseResistanceRatePercent}% step-back rate",
                             icon = Icons.Outlined.Shield,
@@ -225,6 +270,17 @@ fun InsightsScreen(
                                 .fillMaxHeight(),
                         )
                     }
+                }
+            }
+
+            // Live Top 5 Most-Used Apps Today (shown when UsageStatsManager is granted)
+            if (snapshot.isPermissionGranted) {
+                item {
+                    TopAppsTodayCard(
+                        topAppsToday = snapshot.topAppsToday.take(5),
+                        gateways = interactive.gateways,
+                        totalResistedOpens = interactive.resistedImpulses,
+                    )
                 }
             }
 
@@ -248,12 +304,12 @@ fun InsightsScreen(
                 )
             }
 
-            // Neural Reset Soundscapes Player
+            // Compact 1-line Soundscape Status Bar (full controls live on Home)
             item {
-                NeuralSoundscapePlayerCard(
-                    isProUnlocked = interactive.isProUnlocked,
-                    soundscapeEngine = soundscapeEngine,
-                    onRequestPaywall = { showPaywallSheet = true },
+                CompactSoundscapeStatusBar(
+                    activeSoundscape = activeSoundscape,
+                    onStopSoundscape = { FocusSoundscapeEngine.stop() },
+                    onOpenHomeSoundscapes = onNavigateToFocusHome,
                 )
             }
 
@@ -281,10 +337,455 @@ fun InsightsScreen(
 }
 
 @Composable
-private fun UsageAccessBanner(onGrantClick: () -> Unit) {
-    AnchorCard(contentPadding = PaddingValues(14.dp)) {
+private fun InsightsSummaryCard(
+    snapshot: UsageInsightsSnapshot,
+    periodBudget: Int,
+    periodResisted: Int,
+    resistanceRatePercent: Int,
+    isWeekly: Boolean,
+    onConnectUsageAccess: () -> Unit,
+) {
+    AnchorCard(
+        contentPadding = PaddingValues(16.dp),
+        modifier = Modifier.testTag("insights_summary_card"),
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(
+                    imageVector = if (snapshot.isPermissionGranted) Icons.Outlined.PhoneAndroid else Icons.Outlined.Lock,
+                    contentDescription = null,
+                    tint = if (snapshot.isPermissionGranted) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        AnchorTheme.extendedColors.alertAccent
+                    },
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (isWeekly) "7-Day Attention Summary" else "Today's Attention Summary",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Surface(
+                shape = RoundedCornerShape(100.dp),
+                color = if (snapshot.isPermissionGranted) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    AnchorTheme.extendedColors.alertContainer
+                },
+                border = BorderStroke(1.dp, AnchorTheme.extendedColors.hairlineBorder),
+            ) {
+                Text(
+                    text = if (snapshot.isPermissionGranted) "Live Data" else "Sample Preview",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (snapshot.isPermissionGranted) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        AnchorTheme.extendedColors.onAlertContainer
+                    },
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .testTag(if (snapshot.isPermissionGranted) "live_data_badge" else "sample_preview_badge"),
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = if (snapshot.isPermissionGranted) {
+                "${formatBudgetDuration(snapshot.totalScreenTimeMinutes)} screen time against ${formatBudgetDuration(periodBudget)} budget • $periodResisted impulses resisted ($resistanceRatePercent%)."
+            } else {
+                "Showing sample telemetry (${formatBudgetDuration(snapshot.totalScreenTimeMinutes)}). Connect Android Usage Access for live per-app screen time and pickups on your device."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = AnchorTheme.extendedColors.mutedText,
+        )
+
+        if (!snapshot.isPermissionGranted) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Button(
+                onClick = onConnectUsageAccess,
+                shape = RoundedCornerShape(100.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+                elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("grant_usage_access_button"),
+            ) {
+                Text(
+                    text = "Connect Live Screen Time",
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WeeklySageGoldChartCard(
+    dailyBuckets: List<DailyUsageBucket>,
+    focusMinutesByDateKey: Map<String, Int>,
+    isSamplePreview: Boolean,
+) {
+    val buckets = dailyBuckets.ifEmpty {
+        UsageStatsHelper.run { UsageInsightsSnapshot.fallbackPreview(isWeekly = true).dailyBuckets }
+    }
+    val maxVal = buckets.maxOfOrNull { bucket ->
+        maxOf(bucket.screenTimeMinutes, focusMinutesByDateKey[bucket.dateKey] ?: 0)
+    }?.coerceAtLeast(30) ?: 60
+
+    val totalWeekFocus = buckets.sumOf { focusMinutesByDateKey[it.dateKey] ?: 0 }
+    val totalWeekScreen = buckets.sumOf { it.screenTimeMinutes }
+
+    AnchorCard(
+        contentPadding = PaddingValues(18.dp),
+        modifier = Modifier.testTag("weekly_sage_gold_chart"),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Icon(
+                    imageVector = Icons.Outlined.BarChart,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(19.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Column {
+                    Text(
+                        text = "7-Day Focus & Screen Time",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = if (isSamplePreview) "Mon–Sun trend (sample screen time)" else "Mon–Sun live comparison",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AnchorTheme.extendedColors.mutedText,
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Legend row
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ChartLegendItem(
+                label = "Focus (${formatBudgetDuration(totalWeekFocus)})",
+                color = MaterialTheme.colorScheme.primary,
+            )
+            ChartLegendItem(
+                label = "Screen Time (${formatBudgetDuration(totalWeekScreen)})",
+                color = AnchorTheme.extendedColors.alertAccent,
+            )
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // 7-day paired Sage (Focus) & Gold (Screen Time) bars
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(138.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            buckets.forEach { bucket ->
+                val focusMin = focusMinutesByDateKey[bucket.dateKey] ?: 0
+                val screenMin = bucket.screenTimeMinutes
+                val focusFraction = (focusMin.toFloat() / maxVal.toFloat()).coerceIn(0.06f, 1f)
+                val screenFraction = (screenMin.toFloat() / maxVal.toFloat()).coerceIn(0.06f, 1f)
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Bottom,
+                ) {
+                    Text(
+                        text = "${focusMin}m",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.Bottom,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(10.dp)
+                                .fillMaxHeight(if (focusMin > 0) focusFraction else 0.05f)
+                                .clip(RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp))
+                                .background(
+                                    if (focusMin > 0) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                                    },
+                                ),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(10.dp)
+                                .fillMaxHeight(if (screenMin > 0) screenFraction else 0.05f)
+                                .clip(RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp))
+                                .background(
+                                    if (screenMin > 0) {
+                                        AnchorTheme.extendedColors.alertAccent
+                                    } else {
+                                        AnchorTheme.extendedColors.alertAccent.copy(alpha = 0.25f)
+                                    },
+                                ),
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = bucket.dayLabel,
+                        style = TabularCaptionStyle,
+                        color = AnchorTheme.extendedColors.mutedText,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChartLegendItem(
+    label: String,
+    color: Color,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(color),
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = label,
+            style = TabularCaptionStyle,
+            color = AnchorTheme.extendedColors.mutedText,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun TopAppsTodayCard(
+    topAppsToday: List<AppUsageEntry>,
+    gateways: List<ImpulseGatewayItem>,
+    totalResistedOpens: Int,
+) {
+    val maxMinutes = topAppsToday.maxOfOrNull { it.durationMinutes }?.coerceAtLeast(1) ?: 1
+
+    AnchorCard(
+        contentPadding = PaddingValues(18.dp),
+        modifier = Modifier.testTag("top_apps_today_card"),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Top Apps Today",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "Top 5 most-used apps alongside resisted opens.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AnchorTheme.extendedColors.mutedText,
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Surface(
+                shape = RoundedCornerShape(100.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+            ) {
+                Text(
+                    text = "$totalResistedOpens Resisted Opens",
+                    style = TabularCaptionStyle.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        if (topAppsToday.isEmpty()) {
+            Text(
+                text = "No foreground app usage recorded yet today.",
+                style = MaterialTheme.typography.bodySmall,
+                color = AnchorTheme.extendedColors.mutedText,
+            )
+        } else {
+            topAppsToday.forEachIndexed { index, entry ->
+                if (index > 0) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 10.dp),
+                        color = AnchorTheme.extendedColors.hairlineBorder,
+                    )
+                }
+                val matchedGateway = gateways.firstOrNull { gw ->
+                    (gw.packageName.isNotBlank() && gw.packageName == entry.packageName) ||
+                        gw.appName.equals(entry.appLabel, ignoreCase = true)
+                }
+                val resistedOpens = matchedGateway?.resistedCount ?: 0
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (entry.icon != null) {
+                        Image(
+                            bitmap = entry.icon,
+                            contentDescription = "${entry.appLabel} icon",
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(10.dp)),
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer)
+                                .border(
+                                    BorderStroke(1.dp, AnchorTheme.extendedColors.hairlineBorder),
+                                    RoundedCornerShape(10.dp),
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = entry.appLabel.take(1).uppercase(),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(12.dp))
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = entry.appLabel,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (matchedGateway != null) {
+                                    "${formatBudgetDuration(entry.durationMinutes)} · $resistedOpens resisted"
+                                } else {
+                                    formatBudgetDuration(entry.durationMinutes)
+                                },
+                                style = TabularCaptionStyle,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(7.dp)
+                                .clip(RoundedCornerShape(100.dp))
+                                .background(AnchorTheme.extendedColors.hairlineBorder.copy(alpha = 0.7f)),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(
+                                        (entry.durationMinutes.toFloat() / maxMinutes.toFloat()).coerceIn(0.06f, 1f),
+                                    )
+                                    .height(7.dp)
+                                    .clip(RoundedCornerShape(100.dp))
+                                    .background(AnchorTheme.extendedColors.alertAccent),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactSoundscapeStatusBar(
+    activeSoundscape: FocusSoundscapeOption,
+    onStopSoundscape: () -> Unit,
+    onOpenHomeSoundscapes: () -> Unit,
+) {
+    val isPlaying = activeSoundscape != FocusSoundscapeOption.OFF
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = AnchorTheme.extendedColors.cardBackground,
+        border = BorderStroke(1.dp, AnchorTheme.extendedColors.hairlineBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable {
+                if (isPlaying) onStopSoundscape() else onOpenHomeSoundscapes()
+            }
+            .testTag("insights_soundscape_status_bar"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -293,45 +794,31 @@ private fun UsageAccessBanner(onGrantClick: () -> Unit) {
                 modifier = Modifier.weight(1f),
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.Lock,
+                    imageVector = if (isPlaying) Icons.Outlined.GraphicEq else Icons.Outlined.VolumeOff,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = if (isPlaying) MaterialTheme.colorScheme.primary else AnchorTheme.extendedColors.mutedText,
                     modifier = Modifier.size(18.dp),
                 )
-                Spacer(modifier = Modifier.width(8.dp))
-                Column {
-                    Text(
-                        text = "Connect Real Screen Time",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = "Grant Usage Access for live device screen time & pickups—all data stays private on your phone.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = AnchorTheme.extendedColors.mutedText,
-                    )
-                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = if (isPlaying) {
+                        "Focus Soundscape: ${activeSoundscape.displayName}"
+                    } else {
+                        "Focus Soundscape: Off"
+                    },
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-        }
-        Spacer(modifier = Modifier.height(10.dp))
-        Button(
-            onClick = onGrantClick,
-            shape = RoundedCornerShape(100.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-            ),
-            elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .testTag("grant_usage_access_button"),
-        ) {
+            Spacer(modifier = Modifier.width(10.dp))
             Text(
-                text = "Grant Access",
-                style = MaterialTheme.typography.labelLarge,
+                text = if (isPlaying) "Tap to Mute" else "Controls on Home →",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }
@@ -376,7 +863,7 @@ private fun SegmentButton(
         shape = RoundedCornerShape(100.dp),
         color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
         modifier = modifier
-            .heightIn(min = 44.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(100.dp))
             .clickable(onClick = onClick),
     ) {
@@ -549,6 +1036,7 @@ private fun DistractionDriversCard(
                 border = BorderStroke(1.dp, AnchorTheme.extendedColors.hairlineBorder),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .clickable(onClick = onRequestPaywall)
                     .testTag("historical_trends_pro_badge"),
@@ -592,7 +1080,7 @@ private fun DistractionDriversCard(
 @Composable
 private fun ImpulseGateImpactCard(
     gateways: List<ImpulseGatewayItem>,
-    usageEntries: List<com.example.data.usage.AppUsageEntry>,
+    usageEntries: List<AppUsageEntry>,
     isWeekly: Boolean,
     resolveIcon: (String) -> ImageBitmap?,
 ) {
@@ -621,7 +1109,8 @@ private fun ImpulseGateImpactCard(
                 )
             }
             val matchedUsage = usageEntries.firstOrNull {
-                it.appLabel.equals(gw.appName, ignoreCase = true)
+                (gw.packageName.isNotBlank() && it.packageName == gw.packageName) ||
+                    it.appLabel.equals(gw.appName, ignoreCase = true)
             }
             val iconBitmap = matchedUsage?.icon ?: remember(gw.appName) { resolveIcon(gw.appName) }
             val resisted = gw.resistedCount * multiplier
@@ -665,16 +1154,23 @@ private fun ImpulseGateImpactCard(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             text = gw.appName,
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = "$resisted resisted · ${minutesSaved}m saved",
                             style = TabularCaptionStyle,
                             color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                     Spacer(modifier = Modifier.height(6.dp))

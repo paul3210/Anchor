@@ -36,25 +36,32 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Spa
 import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -88,7 +95,6 @@ import com.example.ui.model.formatTimerMmSs
 import com.example.ui.theme.AnchorTheme
 import com.example.ui.theme.TabularCaptionStyle
 import com.example.ui.theme.TabularDisplayStyle
-import com.example.ui.theme.TabularMetricStyle
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -98,15 +104,30 @@ fun CircleScreen(
     timerState: AnchorTimerState,
     soundscapeEngine: SoundscapeEngine,
     onJoinRoomFocus: (Int) -> Unit,
+    onRoomSessionComplete: (String) -> Unit,
     onSetProUnlocked: (Boolean) -> Unit,
     onPartnerInviteSent: () -> Unit,
+    onPairPartnerCode: (String) -> Result<String>,
+    onUnpairPartner: () -> Unit,
     onShowBanner: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     var activeRoom by remember { mutableStateOf<SilentFocusRoom?>(null) }
     var showPaywallSheet by remember { mutableStateOf(false) }
+    var utcNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val activeSoundscape by FocusSoundscapeEngine.activeSoundscape.collectAsStateWithLifecycle()
+
+    // Live 1-second UTC clock so room cards always show the synced :00 / :30 countdown
+    LaunchedEffect(Unit) {
+        while (true) {
+            utcNowMs = System.currentTimeMillis()
+            delay(1_000L)
+        }
+    }
+
+    val utcRemainingSeconds = UtcRoomClock.remainingSecondsInCurrentSlot(utcNowMs)
+    val utcWindowLabel = UtcRoomClock.formatCurrentUtcWindow(utcNowMs)
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -122,7 +143,7 @@ fun CircleScreen(
             item {
                 Column {
                     EditorialBadge(
-                        text = "SHARED PRESENCE",
+                        text = "SHARED PRESENCE · $utcWindowLabel",
                         dotColor = MaterialTheme.colorScheme.primary,
                     )
                     Spacer(modifier = Modifier.height(10.dp))
@@ -133,7 +154,7 @@ fun CircleScreen(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Quiet co-regulation and shared focus presence—no noisy feeds.",
+                        text = "Quiet co-regulation and UTC-synced focus blocks—no noisy feeds.",
                         style = MaterialTheme.typography.bodyLarge,
                         color = AnchorTheme.extendedColors.mutedText,
                     )
@@ -152,20 +173,38 @@ fun CircleScreen(
             }
 
             item {
-                Text(
-                    text = "Silent Body-Doubling Rooms",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Silent Body-Doubling Rooms",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "${formatTimerMmSs(utcRemainingSeconds)} left",
+                        style = TabularCaptionStyle.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
             }
 
             items(SilentFocusRoom.curatedRooms, key = { it.id }) { room ->
                 SilentFocusRoomCard(
                     room = room,
+                    utcRemainingSeconds = utcRemainingSeconds,
+                    utcWindowLabel = utcWindowLabel,
                     onJoin = {
                         soundscapeEngine.stop()
-                        onJoinRoomFocus(room.durationMinutes)
+                        val remainingMins = ((utcRemainingSeconds + 59) / 60).coerceAtLeast(1)
+                        onJoinRoomFocus(remainingMins)
                         FocusSoundscapeEngine.play(room.defaultSoundscape)
                         activeRoom = room
                     },
@@ -178,6 +217,7 @@ fun CircleScreen(
                     displayName = interactive.displayName,
                     isProUnlocked = interactive.isProUnlocked,
                     inviteCount = interactive.partnerInviteCount,
+                    pairedPartnerCode = interactive.pairedPartnerCode,
                     onSharePartnerInvite = {
                         sharePartnerInvite(
                             context = context,
@@ -186,6 +226,17 @@ fun CircleScreen(
                         )
                         onPartnerInviteSent()
                         onShowBanner("1-on-1 Accountability Pact invite ready to share")
+                    },
+                    onPairPartnerCode = { code ->
+                        onPairPartnerCode(code).also { result ->
+                            result.onSuccess { paired ->
+                                onShowBanner("Paired locally with partner $paired")
+                            }
+                        }
+                    },
+                    onUnpairPartner = {
+                        onUnpairPartner()
+                        onShowBanner("Accountability partner unpaired")
                     },
                     onCreatePrivateCircle = {
                         if (interactive.isProUnlocked) {
@@ -212,7 +263,6 @@ fun CircleScreen(
         SilentRoomOverlayModal(
             room = room,
             userDisplayName = interactive.displayName,
-            timerState = timerState,
             activeSoundscape = activeSoundscape,
             onToggleAudio = {
                 if (activeSoundscape == FocusSoundscapeOption.OFF) {
@@ -221,6 +271,12 @@ fun CircleScreen(
                 } else {
                     FocusSoundscapeEngine.stop()
                 }
+            },
+            onRoomSessionComplete = {
+                onRoomSessionComplete(room.title)
+            },
+            onKudosSent = {
+                onShowBanner("Quiet kudos sent to the room")
             },
             onLeave = { activeRoom = null },
         )
@@ -384,6 +440,8 @@ private fun ConsistencyTierCard(
 @Composable
 private fun SilentFocusRoomCard(
     room: SilentFocusRoom,
+    utcRemainingSeconds: Int,
+    utcWindowLabel: String,
     onJoin: () -> Unit,
 ) {
     AnchorCard(contentPadding = PaddingValues(18.dp)) {
@@ -393,6 +451,21 @@ private fun SilentFocusRoomCard(
             verticalAlignment = Alignment.Top,
         ) {
             Column(modifier = Modifier.weight(1f)) {
+                Surface(
+                    shape = RoundedCornerShape(100.dp),
+                    color = AnchorTheme.extendedColors.alertContainer,
+                    border = BorderStroke(1.dp, AnchorTheme.extendedColors.hairlineBorder),
+                ) {
+                    Text(
+                        text = room.categoryTag,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = AnchorTheme.extendedColors.onAlertContainer,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = room.title,
                     style = MaterialTheme.typography.titleLarge,
@@ -425,6 +498,8 @@ private fun SilentFocusRoomCard(
                         text = "${room.activeCount} live",
                         style = TabularCaptionStyle,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
@@ -449,7 +524,7 @@ private fun SilentFocusRoomCard(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "${room.activeCount} focusing silently • ${room.durationMinutes}m • ${room.defaultSoundscape.displayName}",
+                    text = "${formatTimerMmSs(utcRemainingSeconds)} left ($utcWindowLabel) • ${room.defaultSoundscape.displayName}",
                     style = TabularCaptionStyle,
                     color = AnchorTheme.extendedColors.mutedText,
                     maxLines = 2,
@@ -473,28 +548,58 @@ private fun SilentFocusRoomCard(
 private fun SilentRoomOverlayModal(
     room: SilentFocusRoom,
     userDisplayName: String,
-    timerState: AnchorTimerState,
     activeSoundscape: FocusSoundscapeOption,
     onToggleAudio: () -> Unit,
+    onRoomSessionComplete: () -> Unit,
+    onKudosSent: () -> Unit,
     onLeave: () -> Unit,
 ) {
     BackHandler { onLeave() }
 
-    val totalSeconds = room.durationMinutes * 60
-    val useSyncedTimer = timerState.isActive && timerState.totalSeconds == totalSeconds
-    var localRemainingSeconds by remember(room.id) { mutableIntStateOf(totalSeconds) }
-    var selectedIntention by remember { mutableStateOf("Writing") }
+    val joinedSlotIndex = remember(room.id) { UtcRoomClock.currentSlotIndexUtc() }
+    var remainingSeconds by remember(room.id) {
+        mutableIntStateOf(UtcRoomClock.remainingSecondsInCurrentSlot())
+    }
+    var utcWindowLabel by remember(room.id) {
+        mutableStateOf(UtcRoomClock.formatCurrentUtcWindow())
+    }
+    var isSessionComplete by remember(room.id) { mutableStateOf(false) }
+    var hasAwardedCompletion by remember(room.id) { mutableStateOf(false) }
+    var kudosSent by remember(room.id) { mutableStateOf(false) }
 
-    LaunchedEffect(room.id, useSyncedTimer) {
-        if (!useSyncedTimer) {
-            while (localRemainingSeconds > 0) {
-                delay(1_000L)
-                localRemainingSeconds = (localRemainingSeconds - 1).coerceAtLeast(0)
+    var selectedIntention by remember { mutableStateOf("Writing") }
+    var isCustomIntentionMode by remember { mutableStateOf(false) }
+    var customIntentionText by remember { mutableStateOf("") }
+
+    LaunchedEffect(room.id, joinedSlotIndex) {
+        while (!isSessionComplete) {
+            val nowMs = System.currentTimeMillis()
+            val currentSlot = UtcRoomClock.currentSlotIndexUtc(nowMs)
+            if (currentSlot > joinedSlotIndex) {
+                remainingSeconds = 0
+                isSessionComplete = true
+                if (!hasAwardedCompletion) {
+                    hasAwardedCompletion = true
+                    onRoomSessionComplete()
+                }
+                break
+            } else {
+                remainingSeconds = UtcRoomClock.remainingSecondsInCurrentSlot(nowMs)
+                utcWindowLabel = UtcRoomClock.formatCurrentUtcWindow(nowMs)
             }
+            delay(500L)
         }
     }
 
-    val remainingSeconds = if (useSyncedTimer) timerState.remainingSeconds else localRemainingSeconds
+    val resolvedIntention = if (isCustomIntentionMode && customIntentionText.isNotBlank()) {
+        customIntentionText.trim()
+    } else if (isCustomIntentionMode) {
+        "Custom focus"
+    } else {
+        selectedIntention
+    }
+
+    val totalSeconds = UtcRoomClock.HALF_HOUR_SECONDS
     val progress = ((totalSeconds - remainingSeconds).toFloat() / totalSeconds.toFloat()).coerceIn(0f, 1f)
     val trackColor = AnchorTheme.extendedColors.hairlineBorder
     val arcColor = MaterialTheme.colorScheme.primary
@@ -525,7 +630,7 @@ private fun SilentRoomOverlayModal(
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     EditorialBadge(
-                        text = "${room.activeCount + 1} FOCUSING SILENTLY",
+                        text = "${room.activeCount + 1} FOCUSING SILENTLY · ${room.categoryTag.uppercase()}",
                         dotColor = MaterialTheme.colorScheme.primary,
                     )
                     Spacer(modifier = Modifier.height(14.dp))
@@ -537,7 +642,7 @@ private fun SilentRoomOverlayModal(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Quiet co-regulation active. Cameras and chat stay off.",
+                        text = "Synced to $utcWindowLabel • Cameras and chat stay off.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = AnchorTheme.extendedColors.mutedText,
                         textAlign = TextAlign.Center,
@@ -546,50 +651,122 @@ private fun SilentRoomOverlayModal(
 
                 Spacer(modifier = Modifier.height(22.dp))
 
-                // Synchronized countdown ring
-                Box(
-                    modifier = Modifier.size(186.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val stroke = 7.dp.toPx()
-                        val inset = stroke / 2f
-                        val arcSize = Size(size.width - stroke, size.height - stroke)
-                        drawArc(
-                            color = trackColor,
-                            startAngle = 0f,
-                            sweepAngle = 360f,
-                            useCenter = false,
-                            topLeft = Offset(inset, inset),
-                            size = arcSize,
-                            style = Stroke(stroke, cap = StrokeCap.Round),
-                        )
-                        drawArc(
-                            color = arcColor,
-                            startAngle = -90f,
-                            sweepAngle = progress * 360f,
-                            useCenter = false,
-                            topLeft = Offset(inset, inset),
-                            size = arcSize,
-                            style = Stroke(stroke, cap = StrokeCap.Round),
-                        )
+                if (isSessionComplete) {
+                    AnchorCard(
+                        contentPadding = PaddingValues(20.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("room_session_complete_card"),
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.CheckCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(34.dp),
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "Session Complete · +25 Clarity XP",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.Center,
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Everyone in this room finished the $utcWindowLabel block together.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AnchorTheme.extendedColors.mutedText,
+                                textAlign = TextAlign.Center,
+                            )
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Button(
+                                onClick = {
+                                    if (!kudosSent) {
+                                        kudosSent = true
+                                        onKudosSent()
+                                    }
+                                },
+                                shape = RoundedCornerShape(100.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (kudosSent) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
+                                    contentColor = if (kudosSent) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    },
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("send_quiet_kudos_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.FavoriteBorder,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = if (kudosSent) "Quiet Kudos sent \u2713" else "Send Quiet Kudos",
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                            }
+                        }
                     }
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = formatTimerMmSs(remainingSeconds),
-                            style = TabularDisplayStyle,
-                            color = MaterialTheme.colorScheme.onBackground,
-                            modifier = Modifier.testTag("silent_room_timer"),
-                        )
-                        Text(
-                            text = "synced block",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = AnchorTheme.extendedColors.mutedText,
-                        )
+                } else {
+                    // Synchronized UTC countdown ring
+                    Box(
+                        modifier = Modifier.size(186.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val stroke = 7.dp.toPx()
+                            val inset = stroke / 2f
+                            val arcSize = Size(size.width - stroke, size.height - stroke)
+                            drawArc(
+                                color = trackColor,
+                                startAngle = 0f,
+                                sweepAngle = 360f,
+                                useCenter = false,
+                                topLeft = Offset(inset, inset),
+                                size = arcSize,
+                                style = Stroke(stroke, cap = StrokeCap.Round),
+                            )
+                            drawArc(
+                                color = arcColor,
+                                startAngle = -90f,
+                                sweepAngle = progress * 360f,
+                                useCenter = false,
+                                topLeft = Offset(inset, inset),
+                                size = arcSize,
+                                style = Stroke(stroke, cap = StrokeCap.Round),
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = formatTimerMmSs(remainingSeconds),
+                                style = TabularDisplayStyle,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.testTag("silent_room_timer"),
+                            )
+                            Text(
+                                text = "UTC synced block",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AnchorTheme.extendedColors.mutedText,
+                            )
+                        }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
                 Surface(
                     shape = RoundedCornerShape(100.dp),
@@ -634,7 +811,7 @@ private fun SilentRoomOverlayModal(
 
                 Spacer(modifier = Modifier.height(18.dp))
 
-                // Your intention selector
+                // Your intention selector + "+ Custom" option
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Text(
                         text = "Your quiet intention",
@@ -647,39 +824,36 @@ private fun SilentRoomOverlayModal(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         SilentFocusRoom.intentionSuggestions.forEach { intent ->
-                            val selected = selectedIntention == intent
-                            Surface(
-                                shape = RoundedCornerShape(100.dp),
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.primaryContainer
-                                } else {
-                                    AnchorTheme.extendedColors.cardBackground
+                            val selected = !isCustomIntentionMode && selectedIntention == intent
+                            IntentionPill(
+                                label = intent,
+                                selected = selected,
+                                onClick = {
+                                    isCustomIntentionMode = false
+                                    selectedIntention = intent
                                 },
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (selected) MaterialTheme.colorScheme.primary else AnchorTheme.extendedColors.hairlineBorder,
-                                ),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .clip(RoundedCornerShape(100.dp))
-                                    .clickable { selectedIntention = intent },
-                            ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                ) {
-                                    Text(
-                                        text = intent,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (selected) {
-                                            MaterialTheme.colorScheme.onPrimaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface
-                                        },
-                                    )
-                                }
-                            }
+                            )
                         }
+                        IntentionPill(
+                            label = "+ Custom",
+                            selected = isCustomIntentionMode,
+                            onClick = { isCustomIntentionMode = true },
+                            testTag = "custom_intention_chip",
+                        )
+                    }
+
+                    if (isCustomIntentionMode) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = customIntentionText,
+                            onValueChange = { if (it.length <= 36) customIntentionText = it },
+                            placeholder = { Text("What are you focusing on?") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("custom_intention_input"),
+                        )
                     }
                 }
 
@@ -693,11 +867,11 @@ private fun SilentRoomOverlayModal(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Spacer(modifier = Modifier.height(10.dp))
-                    val allParticipants = remember(room.id, selectedIntention, userDisplayName) {
+                    val allParticipants = remember(room.id, resolvedIntention, userDisplayName) {
                         listOf(
                             FocusRoomParticipant(
                                 badge = userDisplayName.take(1).uppercase().ifBlank { "Y" },
-                                intention = "$selectedIntention (You)",
+                                intention = "$resolvedIntention (You)",
                                 isCurrentUser = true,
                             ),
                         ) + room.participants
@@ -775,7 +949,7 @@ private fun SilentRoomOverlayModal(
                         .testTag("leave_silent_room_button"),
                 ) {
                     Text(
-                        text = "Leave Room",
+                        text = if (isSessionComplete) "Done" else "Leave Room",
                         style = MaterialTheme.typography.labelLarge,
                         color = AnchorTheme.extendedColors.alertAccent,
                     )
@@ -786,14 +960,64 @@ private fun SilentRoomOverlayModal(
 }
 
 @Composable
+private fun IntentionPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String? = null,
+) {
+    val baseModifier = Modifier
+        .heightIn(min = 48.dp)
+        .clip(RoundedCornerShape(100.dp))
+        .clickable(onClick = onClick)
+    val finalModifier = if (testTag != null) baseModifier.testTag(testTag) else baseModifier
+    Surface(
+        shape = RoundedCornerShape(100.dp),
+        color = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            AnchorTheme.extendedColors.cardBackground
+        },
+        border = BorderStroke(
+            1.dp,
+            if (selected) MaterialTheme.colorScheme.primary else AnchorTheme.extendedColors.hairlineBorder,
+        ),
+        modifier = finalModifier,
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+}
+
+@Composable
 private fun PersonalAccountabilityPactCard(
     guestFocusId: String,
     displayName: String,
     isProUnlocked: Boolean,
     inviteCount: Int,
+    pairedPartnerCode: String,
     onSharePartnerInvite: () -> Unit,
+    onPairPartnerCode: (String) -> Result<String>,
+    onUnpairPartner: () -> Unit,
     onCreatePrivateCircle: () -> Unit,
 ) {
+    var partnerCodeInput by remember { mutableStateOf("") }
+    var pairingError by remember { mutableStateOf<String?>(null) }
+
     AnchorCard(contentPadding = PaddingValues(18.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -822,7 +1046,7 @@ private fun PersonalAccountabilityPactCard(
 
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "Share a quiet 1-on-1 pact link with a trusted partner. No feeds—just mutual commitment to your daily boundaries.",
+            text = "Exchange an 8-character Pact Code with a trusted partner. No feeds—just mutual commitment to your daily boundaries.",
             style = MaterialTheme.typography.bodySmall,
             color = AnchorTheme.extendedColors.mutedText,
         )
@@ -842,13 +1066,13 @@ private fun PersonalAccountabilityPactCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Your Pact Link",
+                        text = "Your Pact Code ($displayName)",
                         style = MaterialTheme.typography.labelSmall,
                         color = AnchorTheme.extendedColors.mutedText,
                     )
                     Text(
-                        text = "anchorfocus.app/pact/$guestFocusId",
-                        style = TabularCaptionStyle,
+                        text = guestFocusId,
+                        style = TabularCaptionStyle.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -856,7 +1080,7 @@ private fun PersonalAccountabilityPactCard(
                 }
                 if (inviteCount > 0) {
                     Text(
-                        text = "$inviteCount sent",
+                        text = "$inviteCount shared",
                         style = TabularCaptionStyle,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -889,10 +1113,116 @@ private fun PersonalAccountabilityPactCard(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Share 1-on-1 Pact Invite",
+                    text = "Share 1-on-1 Pact Code",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onPrimary,
                 )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Offline partner pairing via 8-character Pact Code (ANC-XXXX)
+        if (pairedPartnerCode.isNotBlank()) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("paired_partner_card"),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Paired Accountability Partner",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                        Text(
+                            text = pairedPartnerCode,
+                            style = TabularCaptionStyle.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                    TextButton(
+                        onClick = onUnpairPartner,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(
+                            text = "Unpair",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = AnchorTheme.extendedColors.alertAccent,
+                        )
+                    }
+                }
+            }
+        } else {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "Pair with a friend's Pact Code",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = partnerCodeInput,
+                        onValueChange = { raw ->
+                            partnerCodeInput = raw.uppercase().take(8)
+                            pairingError = null
+                        },
+                        placeholder = { Text("ANC-4829") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("partner_code_input"),
+                    )
+                    Button(
+                        onClick = {
+                            onPairPartnerCode(partnerCodeInput)
+                                .onSuccess {
+                                    partnerCodeInput = ""
+                                    pairingError = null
+                                }
+                                .onFailure { err ->
+                                    pairingError = err.message
+                                }
+                        },
+                        shape = RoundedCornerShape(100.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 52.dp)
+                            .testTag("pair_partner_button"),
+                    ) {
+                        Text(
+                            text = "Pair",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
+                if (pairingError != null) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = pairingError.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AnchorTheme.extendedColors.alertAccent,
+                    )
+                }
             }
         }
 
@@ -965,7 +1295,7 @@ private fun PersonalAccountabilityPactCard(
                     },
                 ) {
                     Text(
-                        text = if (isProUnlocked) "Create" else "Anchor Pro",
+                        text = if (isProUnlocked) "Share" else "Anchor Pro",
                         style = MaterialTheme.typography.labelSmall,
                         color = if (isProUnlocked) {
                             MaterialTheme.colorScheme.onPrimaryContainer
@@ -981,25 +1311,25 @@ private fun PersonalAccountabilityPactCard(
 }
 
 private fun sharePartnerInvite(context: Context, displayName: String, guestFocusId: String) {
-    val shareText = "Join my 1-on-1 Accountability Pact on Anchor ($displayName). Calm focus, zero noisy feeds: https://anchorfocus.app/pact/$guestFocusId"
+    val shareText = "Join my 1-on-1 Accountability Pact in Anchor ($displayName). Open the Circle tab and enter my Pact Code to pair locally: $guestFocusId"
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
-        putExtra(Intent.EXTRA_SUBJECT, "Anchor Accountability Pact Invite")
+        putExtra(Intent.EXTRA_SUBJECT, "Anchor Accountability Pact Code: $guestFocusId")
         putExtra(Intent.EXTRA_TEXT, shareText)
     }
     runCatching {
-        context.startActivity(Intent.createChooser(intent, "Share Accountability Pact"))
+        context.startActivity(Intent.createChooser(intent, "Share Accountability Pact Code"))
     }
 }
 
 private fun sharePrivateCircleInvite(context: Context, displayName: String, guestFocusId: String) {
-    val shareText = "Join my Private Focus Circle on Anchor ($displayName): https://anchorfocus.app/circle/$guestFocusId"
+    val shareText = "Join me in Anchor's UTC-synced Silent Focus Rooms ($displayName). Enter Pact Code $guestFocusId in the Circle tab to stay accountable together."
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
-        putExtra(Intent.EXTRA_SUBJECT, "Anchor Private Circle Invite")
+        putExtra(Intent.EXTRA_SUBJECT, "Anchor Silent Focus Circle Invite")
         putExtra(Intent.EXTRA_TEXT, shareText)
     }
     runCatching {
-        context.startActivity(Intent.createChooser(intent, "Invite to Private Circle"))
+        context.startActivity(Intent.createChooser(intent, "Invite to Focus Circle"))
     }
 }

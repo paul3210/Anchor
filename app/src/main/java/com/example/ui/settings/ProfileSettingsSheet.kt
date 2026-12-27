@@ -1,6 +1,8 @@
 package com.example.ui.settings
 
 import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -22,19 +24,21 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.Air
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.HourglassTop
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.LightMode
-import androidx.compose.material.icons.outlined.Logout
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsPaused
+import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -55,10 +59,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.data.local.AnchorInteractiveState
 import com.example.service.DeviceManufacturerGroup
 import com.example.ui.components.AnchorCard
@@ -69,7 +75,6 @@ import com.example.ui.theme.TabularCaptionStyle
 @Composable
 fun ProfileSettingsSheetContent(
     interactive: AnchorInteractiveState,
-    isAuthBusy: Boolean,
     isDarkTheme: Boolean,
     isAccessibilityEnabled: Boolean,
     isOverlayGranted: Boolean,
@@ -78,16 +83,68 @@ fun ProfileSettingsSheetContent(
     isBatteryUnrestricted: Boolean,
     detectedManufacturer: DeviceManufacturerGroup?,
     onSaveDisplayName: (String) -> Unit,
-    onContinueWithGoogle: () -> Unit,
-    onSignOut: () -> Unit,
+    onExportBackupJson: () -> String,
+    onImportBackupJson: (String) -> Result<Unit>,
+    onShowBanner: (String) -> Unit,
     onToggleTheme: () -> Unit,
     onRequestAccessibility: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
     onRequestNotifications: () -> Unit,
     onOpenNotificationListenerSettings: () -> Unit,
     onRequestUnrestrictedBattery: () -> Unit,
+    onTestPause: () -> Unit,
+    onTest45mCheckIn: () -> Unit,
+    onPreviewUlysses: () -> Unit,
+    onPreviewCoolOff: () -> Unit,
+    onToggleAutoStartRest: (Boolean) -> Unit = {},
+    onToggleSundayDigest: (Boolean) -> Unit = {},
+    onPreviewSundayDigest: () -> Unit = {},
     onToggleSimulatePro: (Boolean) -> Unit = {},
 ) {
+    val context = LocalContext.current
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri != null) {
+            val result = runCatching {
+                val payload = onExportBackupJson()
+                context.contentResolver.openOutputStream(uri)?.use { stream ->
+                    stream.write(payload.toByteArray(Charsets.UTF_8))
+                } ?: error("Unable to open backup destination")
+            }
+            if (result.isSuccess) {
+                onShowBanner("Sanctuary backup exported")
+            } else {
+                onShowBanner("Unable to export backup file")
+            }
+        }
+    }
+
+    val restoreBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            val readResult = runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    ?: error("Unable to read selected file")
+            }
+            readResult.fold(
+                onSuccess = { raw ->
+                    val importResult = onImportBackupJson(raw)
+                    if (importResult.isSuccess) {
+                        onShowBanner("Sanctuary backup restored")
+                    } else {
+                        onShowBanner("Invalid Anchor backup file")
+                    }
+                },
+                onFailure = {
+                    onShowBanner("Unable to open backup file")
+                },
+            )
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -104,19 +161,23 @@ fun ProfileSettingsSheetContent(
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Your local sanctuary identity, account link, and reliability controls.",
+                text = "Your local sanctuary ID, backups, and reliability controls.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = AnchorTheme.extendedColors.mutedText,
             )
         }
 
-        // Account & Identity Card
+        // Local Sanctuary ID & JSON Backup Card
         ProfileAccountCard(
             interactive = interactive,
-            isAuthBusy = isAuthBusy,
             onSaveDisplayName = onSaveDisplayName,
-            onContinueWithGoogle = onContinueWithGoogle,
-            onSignOut = onSignOut,
+            onExportBackup = {
+                val safeId = interactive.guestFocusId.lowercase().replace("[^a-z0-9-]".toRegex(), "")
+                exportBackupLauncher.launch("anchor-backup-$safeId.json")
+            },
+            onRestoreBackup = {
+                restoreBackupLauncher.launch(arrayOf("application/json", "text/plain"))
+            },
         )
 
         // Appearance card (Light / Dark)
@@ -162,7 +223,7 @@ fun ProfileSettingsSheetContent(
             }
         }
 
-        // Keep Anchor Reliable diagnostic card
+        // Background Protection diagnostic card
         KeepAnchorReliableCard(
             isBatteryUnrestricted = isBatteryUnrestricted,
             detectedManufacturer = detectedManufacturer,
@@ -234,41 +295,149 @@ fun ProfileSettingsSheetContent(
             )
         }
 
-        // Discreet Preview Pro Toggle moved here from the Paywall sheet
-        AnchorCard(
-            containerColor = AnchorTheme.extendedColors.cardSubtle,
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-        ) {
+        // Focus & Weekly Automation card (Screen-Free Rest + Sunday 7:00 PM Digest)
+        AnchorCard(contentPadding = PaddingValues(16.dp)) {
+            Text(
+                text = "Focus & Weekly Automation",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                     Text(
-                        text = "Preview: Toggle Pro Status",
+                        text = "Auto-Start 5m Screen-Free Rest",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text = if (interactive.isProUnlocked) {
-                            "Pro active (preview mode)"
-                        } else {
-                            "Free tier active (3-app cap & voluntary ads)"
-                        },
+                        text = "Automatically begins a 5m cool-down rest after 25m or 45m focus blocks.",
                         style = MaterialTheme.typography.bodySmall,
                         color = AnchorTheme.extendedColors.mutedText,
                     )
                 }
                 Switch(
-                    checked = interactive.isProUnlocked,
-                    onCheckedChange = onToggleSimulatePro,
+                    checked = interactive.autoStartScreenFreeRest,
+                    onCheckedChange = onToggleAutoStartRest,
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                         checkedTrackColor = MaterialTheme.colorScheme.primary,
                     ),
-                    modifier = Modifier.testTag("profile_preview_pro_switch"),
+                    modifier = Modifier.testTag("settings_auto_rest_switch"),
                 )
+            }
+
+            HorizontalDivider(
+                color = AnchorTheme.extendedColors.hairlineBorder,
+                modifier = Modifier.padding(vertical = 10.dp),
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                    Text(
+                        text = "Weekly Sunday Reflection Digest",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "Every Sunday at 7:00 PM — reclaimed time, top distraction trigger & Focus Integrity.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AnchorTheme.extendedColors.mutedText,
+                    )
+                }
+                Switch(
+                    checked = interactive.sundayDigestEnabled,
+                    onCheckedChange = onToggleSundayDigest,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                        checkedTrackColor = MaterialTheme.colorScheme.primary,
+                    ),
+                    modifier = Modifier.testTag("settings_sunday_digest_switch"),
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            OutlinedButton(
+                onClick = onPreviewSundayDigest,
+                shape = RoundedCornerShape(100.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("preview_sunday_digest_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.NotificationsActive,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Send Sample Sunday Digest",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        // Diagnostics & Overlay Test section (moved out of main Home screen)
+        DiagnosticsAndOverlayTestCard(
+            hasNotificationPermission = hasNotificationPermission,
+            onTestPause = onTestPause,
+            onTest45mCheckIn = onTest45mCheckIn,
+            onPreviewUlysses = onPreviewUlysses,
+            onPreviewCoolOff = onPreviewCoolOff,
+        )
+
+        // Debug-only Pro Preview toggle
+        if (BuildConfig.DEBUG) {
+            AnchorCard(
+                containerColor = AnchorTheme.extendedColors.cardSubtle,
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Preview: Toggle Pro Status",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = if (interactive.isProUnlocked) {
+                                "Pro active (preview mode)"
+                            } else {
+                                "Free tier active (3-app cap & voluntary ads)"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AnchorTheme.extendedColors.mutedText,
+                        )
+                    }
+                    Switch(
+                        checked = interactive.isProUnlocked,
+                        onCheckedChange = onToggleSimulatePro,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                            checkedTrackColor = MaterialTheme.colorScheme.primary,
+                        ),
+                        modifier = Modifier.testTag("profile_preview_pro_switch"),
+                    )
+                }
             }
         }
     }
@@ -277,20 +446,15 @@ fun ProfileSettingsSheetContent(
 @Composable
 private fun ProfileAccountCard(
     interactive: AnchorInteractiveState,
-    isAuthBusy: Boolean,
     onSaveDisplayName: (String) -> Unit,
-    onContinueWithGoogle: () -> Unit,
-    onSignOut: () -> Unit,
+    onExportBackup: () -> Unit,
+    onRestoreBackup: () -> Unit,
 ) {
     var draftName by remember(interactive.displayName) { mutableStateOf(interactive.displayName) }
     val nameDirty = draftName.trim().isNotEmpty() && draftName.trim() != interactive.displayName
 
     AnchorCard(
-        borderColor = if (interactive.isGoogleLinked) {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-        } else {
-            AnchorTheme.extendedColors.hairlineBorder
-        },
+        borderColor = AnchorTheme.extendedColors.hairlineBorder,
         contentPadding = PaddingValues(18.dp),
     ) {
         Row(
@@ -334,21 +498,15 @@ private fun ProfileAccountCard(
 
             Surface(
                 shape = RoundedCornerShape(100.dp),
-                color = if (interactive.isGoogleLinked) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    AnchorTheme.extendedColors.cardSubtle
-                },
+                color = MaterialTheme.colorScheme.primaryContainer,
                 border = BorderStroke(1.dp, AnchorTheme.extendedColors.hairlineBorder),
             ) {
                 Text(
-                    text = if (interactive.isGoogleLinked) "Linked" else "Local",
+                    text = "On-Device",
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (interactive.isGoogleLinked) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        AnchorTheme.extendedColors.mutedText
-                    },
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                 )
             }
@@ -412,7 +570,7 @@ private fun ProfileAccountCard(
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        // Account Status panel
+        // Local Sanctuary ID card
         Surface(
             shape = RoundedCornerShape(14.dp),
             color = AnchorTheme.extendedColors.cardSubtle,
@@ -420,28 +578,36 @@ private fun ProfileAccountCard(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(modifier = Modifier.padding(14.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Local Sanctuary ID",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.testTag("account_status_label"),
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(100.dp),
+                        color = AnchorTheme.extendedColors.cardBackground,
+                        border = BorderStroke(1.dp, AnchorTheme.extendedColors.hairlineBorder),
+                    ) {
+                        Text(
+                            text = interactive.guestFocusId,
+                            style = TabularCaptionStyle.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = if (interactive.isGoogleLinked) {
-                        "Google Account Linked"
-                    } else {
-                        "Guest Focus Account (Local)"
-                    },
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.testTag("account_status_label"),
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = if (interactive.isGoogleLinked) {
-                        "${interactive.linkedGoogleName} · ${interactive.linkedGoogleEmail}"
-                    } else {
-                        "ID ${interactive.guestFocusId} · No login wall required. Link Google to preserve progress across devices."
-                    },
-                    style = if (interactive.isGoogleLinked) {
-                        MaterialTheme.typography.bodySmall
-                    } else {
-                        TabularCaptionStyle
-                    },
+                    text = "All streaks, Clarity XP, rhythms, and gateways stay private on your device. Export or restore anytime.",
+                    style = MaterialTheme.typography.bodySmall,
                     color = AnchorTheme.extendedColors.mutedText,
                 )
             }
@@ -449,79 +615,248 @@ private fun ProfileAccountCard(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        if (!interactive.isGoogleLinked) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Surface(
                 shape = RoundedCornerShape(100.dp),
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 50.dp)
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(100.dp))
-                    .clickable(enabled = !isAuthBusy, onClick = onContinueWithGoogle)
-                    .testTag("continue_with_google_button"),
+                    .clickable(onClick = onExportBackup)
+                    .testTag("export_backup_button"),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
-                    modifier = Modifier.padding(horizontal = 16.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
                 ) {
-                    if (isAuthBusy) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Linking account...",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Outlined.AccountCircle,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Continue with Google",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Outlined.Download,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Export Backup (.json)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "Simulated Google link — preserves your streak, Clarity XP, gateways, and Pro status.",
-                style = MaterialTheme.typography.bodySmall,
-                color = AnchorTheme.extendedColors.mutedText,
-            )
-        } else {
+
             OutlinedButton(
-                onClick = onSignOut,
-                enabled = !isAuthBusy,
+                onClick = onRestoreBackup,
                 shape = RoundedCornerShape(100.dp),
-                border = BorderStroke(1.dp, AnchorTheme.extendedColors.hairlineBorder),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                 modifier = Modifier
-                    .fillMaxWidth()
+                    .weight(0.85f)
                     .heightIn(min = 48.dp)
-                    .testTag("sign_out_button"),
+                    .testTag("restore_backup_button"),
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.Logout,
+                    imageVector = Icons.Outlined.UploadFile,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
                 )
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = if (isAuthBusy) "Signing out..." else "Sign Out",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    text = "Restore Backup",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticsAndOverlayTestCard(
+    hasNotificationPermission: Boolean,
+    onTestPause: () -> Unit,
+    onTest45mCheckIn: () -> Unit,
+    onPreviewUlysses: () -> Unit,
+    onPreviewCoolOff: () -> Unit,
+) {
+    AnchorCard(contentPadding = PaddingValues(16.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Diagnostics & Overlay Test",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp),
+            )
+            Surface(
+                shape = RoundedCornerShape(100.dp),
+                color = if (hasNotificationPermission) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    AnchorTheme.extendedColors.alertContainer
+                },
+                modifier = Modifier.testTag("diagnostics_alerts_status"),
+            ) {
+                Text(
+                    text = if (hasNotificationPermission) "Alerts Ready" else "Alerts Off",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (hasNotificationPermission) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        AnchorTheme.extendedColors.onAlertContainer
+                    },
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = "Preview Anchor's breathing pause overlays and gentle check-in alerts anytime.",
+            style = MaterialTheme.typography.bodySmall,
+            color = AnchorTheme.extendedColors.mutedText,
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(
+                onClick = onTestPause,
+                shape = RoundedCornerShape(100.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("diagnostics_test_pause_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Air,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Test Pause",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                )
+            }
+
+            OutlinedButton(
+                onClick = onTest45mCheckIn,
+                shape = RoundedCornerShape(100.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("diagnostics_test_45m_checkin_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.NotificationsActive,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Test 45m Check-In",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(100.dp),
+                color = AnchorTheme.extendedColors.cardSubtle,
+                border = BorderStroke(1.dp, AnchorTheme.extendedColors.hairlineBorder),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(100.dp))
+                    .clickable(onClick = onPreviewUlysses)
+                    .testTag("diagnostics_preview_ulysses"),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier.padding(horizontal = 10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Lock,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Ulysses Lock",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(100.dp),
+                color = AnchorTheme.extendedColors.cardSubtle,
+                border = BorderStroke(1.dp, AnchorTheme.extendedColors.hairlineBorder),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(100.dp))
+                    .clickable(onClick = onPreviewCoolOff)
+                    .testTag("diagnostics_preview_cooloff"),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier.padding(horizontal = 10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.HourglassTop,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Cool-Off",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }
@@ -552,7 +887,9 @@ private fun KeepAnchorReliableCard(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp),
             ) {
                 Icon(
                     imageVector = Icons.Outlined.BatteryChargingFull,
@@ -566,7 +903,7 @@ private fun KeepAnchorReliableCard(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Keep Anchor Reliable",
+                    text = "Background Protection",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,

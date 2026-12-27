@@ -11,6 +11,7 @@ import android.view.accessibility.AccessibilityEvent
 import com.example.data.local.AnchorPrefsRepository
 import com.example.data.local.AttentionRhythmItem
 import com.example.data.local.UlyssesFrictionLevel
+import com.example.data.usage.UsageStatsHelper
 import com.example.notifications.DoomscrollNotifier
 import com.example.ui.overlays.ActiveInterceptionOverlay
 import com.example.ui.overlays.navigateToAndroidHome
@@ -241,7 +242,12 @@ class AnchorAccessibilityService : AccessibilityService() {
                 onReturnToFocusHome = { performHomeAction() },
                 onEmergencyBreakConfirmed = { prefsRepository.emergencyBreakFromService() },
                 onStepBackWithXp = { triggerTag, gatewayId ->
-                    prefsRepository.recordResistedImpulse(triggerTag, gatewayId, xpAwarded = 15)
+                    prefsRepository.recordResistedImpulse(
+                        triggerTag = triggerTag,
+                        gatewayId = gatewayId,
+                        packageName = pkgName,
+                        xpAwarded = 10,
+                    )
                     performHomeAction()
                 },
                 onGrantFiveMinPass = { triggerTag, gatewayId, intention ->
@@ -270,13 +276,27 @@ class AnchorAccessibilityService : AccessibilityService() {
             return
         }
 
+        // Prevent accidental double-tap re-triggering for 60s after user taps "Step Back"
+        if (prefsRepository.hasStepBackCooldownForPackage(pkgName, appLabel)) {
+            overlayManager.dismiss()
+            return
+        }
+
+        // Respect gateway schedule scope (All Day / Focus Sessions Only / Outside Work Hours)
+        if (!prefsRepository.isGatewayActiveUnderSchedule(gateway)) {
+            if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                overlayManager.dismiss()
+            }
+            return
+        }
+
         val cooldownEndTimestamp = prefsRepository.getCooldownEndTimestampForPackage(pkgName, appLabel)
 
         // Mandatory 15-minute pass cool-down lockout (after 5-minute Mindful Pass expires)
         if (cooldownEndTimestamp > System.currentTimeMillis()) {
             if (!overlayManager.canAcceptNewOverlay(pkgName)) return
             val openNumber = prefsRepository.incrementDailyInterceptCount(gateway.packageName.ifBlank { pkgName })
-            val pauseSeconds = prefsRepository.pauseSecondsForDailyCount(openNumber)
+            val pauseSeconds = resolveGatewayPauseSeconds(gateway.pauseSeconds, openNumber)
             overlayManager.show(
                 targetPackageName = pkgName,
                 overlay = ActiveInterceptionOverlay.BreathPacer(
@@ -294,7 +314,12 @@ class AnchorAccessibilityService : AccessibilityService() {
                 onReturnToFocusHome = { performHomeAction() },
                 onEmergencyBreakConfirmed = {},
                 onStepBackWithXp = { triggerTag, gatewayId ->
-                    prefsRepository.recordResistedImpulse(triggerTag, gatewayId, xpAwarded = 15)
+                    prefsRepository.recordResistedImpulse(
+                        triggerTag = triggerTag,
+                        gatewayId = gatewayId,
+                        packageName = pkgName,
+                        xpAwarded = 10,
+                    )
                     performHomeAction()
                 },
                 onGrantFiveMinPass = { triggerTag, gatewayId, intention ->
@@ -316,8 +341,11 @@ class AnchorAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Rule C — Impulse Gateway App (Daily Limit Reached)
-        if (gateway.isLimitReached) {
+        val dailyTimeCapReached = gateway.dailyMinutesLimit > 0 &&
+            UsageStatsHelper.getTodayUsageMinutesForPackage(applicationContext, pkgName) >= gateway.dailyMinutesLimit
+
+        // Rule C — Impulse Gateway App (Daily Open or Time Limit Reached)
+        if (gateway.isLimitReached || dailyTimeCapReached) {
             overlayManager.show(
                 targetPackageName = pkgName,
                 overlay = ActiveInterceptionOverlay.LimitReachedCoolOff(gateway = gateway),
@@ -330,7 +358,12 @@ class AnchorAccessibilityService : AccessibilityService() {
                 onReturnToFocusHome = { performHomeAction() },
                 onEmergencyBreakConfirmed = {},
                 onStepBackWithXp = { triggerTag, gatewayId ->
-                    prefsRepository.recordResistedImpulse(triggerTag, gatewayId, xpAwarded = 15)
+                    prefsRepository.recordResistedImpulse(
+                        triggerTag = triggerTag,
+                        gatewayId = gatewayId,
+                        packageName = pkgName,
+                        xpAwarded = 10,
+                    )
                     performHomeAction()
                 },
                 onGrantFiveMinPass = { triggerTag, gatewayId, intention ->
@@ -355,7 +388,7 @@ class AnchorAccessibilityService : AccessibilityService() {
         // Rule B — Impulse Gateway App (Under Daily Limit)
         if (!overlayManager.canAcceptNewOverlay(pkgName)) return
         val openNumber = prefsRepository.incrementDailyInterceptCount(gateway.packageName.ifBlank { pkgName })
-        val pauseSeconds = prefsRepository.pauseSecondsForDailyCount(openNumber)
+        val pauseSeconds = resolveGatewayPauseSeconds(gateway.pauseSeconds, openNumber)
         overlayManager.show(
             targetPackageName = pkgName,
             overlay = ActiveInterceptionOverlay.BreathPacer(
@@ -373,7 +406,12 @@ class AnchorAccessibilityService : AccessibilityService() {
             onReturnToFocusHome = { performHomeAction() },
             onEmergencyBreakConfirmed = {},
             onStepBackWithXp = { triggerTag, gatewayId ->
-                prefsRepository.recordResistedImpulse(triggerTag, gatewayId, xpAwarded = 15)
+                prefsRepository.recordResistedImpulse(
+                    triggerTag = triggerTag,
+                    gatewayId = gatewayId,
+                    packageName = pkgName,
+                    xpAwarded = 10,
+                )
                 performHomeAction()
             },
             onGrantFiveMinPass = { triggerTag, gatewayId, intention ->
@@ -392,6 +430,11 @@ class AnchorAccessibilityService : AccessibilityService() {
             },
             onDismissRequested = { performHomeAction() },
         )
+    }
+
+    private fun resolveGatewayPauseSeconds(configuredPauseSeconds: Int, openNumber: Int): Int {
+        val base = configuredPauseSeconds.coerceAtLeast(6)
+        return if (base != 6) base else prefsRepository.pauseSecondsForDailyCount(openNumber)
     }
 
     private fun scheduleMindfulPassReminder(

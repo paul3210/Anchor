@@ -11,9 +11,10 @@
     <string name="onboarding_pillar_2_body">Design scheduled boundaries while your prefrontal cortex is clear, so fatigue never decides your evening.</string>
     <string name="onboarding_pillar_3_title">Decode Emotional Triggers</string>
     <string name="onboarding_pillar_3_body">Log the state behind each urge to transform mindless scrolling into actionable self-awareness.</string>
-    <string name="onboarding_begin_reset">Begin Reset</string>
-    <string name="onboarding_step_indicator_1">Step 1 of 2</string>
-    <string name="onboarding_step_indicator_2">Step 2 of 2</string>
+    <string name="onboarding_begin_reset">Continue</string>
+    <string name="onboarding_step_indicator_1">Step 1 of 3</string>
+    <string name="onboarding_step_indicator_2">Step 2 of 3</string>
+    <string name="onboarding_step_indicator_3">Step 3 of 3</string>
 
     <!-- Onboarding Screen 2 -->
     <string name="onboarding_budget_badge">BASELINE CALIBRATION</string>
@@ -71,4 +72,7 @@
     <string name="accessibility_service_label">Anchor Focus Interception</string>
     <string name="accessibility_service_description">Detects when you open a distracting app during an active Ulysses Pact, Attention Rhythm, or Impulse Gateway so Anchor can show a mindful breathing pause. Anchor does not read screen content.</string>
     <string name="notification_listener_label">Anchor Distraction Silencer</string>
+    <string name="quick_tile_label">Anchor Focus</string>
+    <string name="widget_label">Anchor Focus &amp; Budget (4×1)</string>
+    <string name="widget_description">Shows your remaining Daily Attention Budget, active focus countdown, and a 1-tap 25-minute Start button.</string>
 </resources>

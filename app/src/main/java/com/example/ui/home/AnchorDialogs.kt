@@ -19,11 +19,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Remove
@@ -56,12 +59,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.apps.GatewayQuickPreset
+import com.example.data.apps.InstalledAppsHelper
+import com.example.data.apps.LaunchableAppInfo
+import com.example.data.local.GatewayScheduleScope
+import com.example.data.local.ImpulseGatewayItem
 import com.example.data.local.UlyssesFrictionLevel
 import com.example.monetization.BillingManager
 import com.example.monetization.BillingUiState
@@ -71,6 +83,7 @@ import com.example.monetization.findActivity
 import com.example.ui.components.AnchorCard
 import com.example.ui.components.AnchorPrimaryButton
 import com.example.ui.components.EditorialBadge
+import com.example.ui.model.ImpulseTriggerOption
 import com.example.ui.theme.AnchorTheme
 import com.example.ui.theme.TabularCaptionStyle
 import com.example.ui.theme.TabularDisplayStyle
@@ -301,7 +314,21 @@ fun CustomDurationDialog(
     onDismiss: () -> Unit,
     onSave: (Int) -> Unit,
 ) {
-    var minutes by remember { mutableIntStateOf(initialMinutes.coerceIn(5, 180)) }
+    val haptic = LocalHapticFeedback.current
+    var minutes by remember { mutableIntStateOf(initialMinutes.coerceIn(1, 180)) }
+    var lastHapticStep by remember { mutableIntStateOf(minutes / 5) }
+    var isEditingExact by remember { mutableStateOf(false) }
+    var exactDraft by remember(minutes) { mutableStateOf(minutes.toString()) }
+
+    val applyExactInput: () -> Unit = {
+        val parsed = exactDraft.trim().toIntOrNull()
+        if (parsed != null) {
+            minutes = parsed.coerceIn(1, 180)
+            lastHapticStep = minutes / 5
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+        isEditingExact = false
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -316,16 +343,157 @@ fun CustomDurationDialog(
         },
         text = {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            val next = (minutes - 5).coerceAtLeast(1)
+                            if (next != minutes) {
+                                minutes = next
+                                exactDraft = next.toString()
+                                lastHapticStep = next / 5
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                        },
+                        shape = RoundedCornerShape(100.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("custom_duration_decrease"),
+                    ) {
+                        Text(
+                            text = "-5m",
+                            style = TabularCaptionStyle.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable {
+                                exactDraft = minutes.toString()
+                                isEditingExact = !isEditingExact
+                            }
+                            .testTag("custom_duration_value"),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = "${minutes}m",
+                                style = TabularDisplayStyle,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                            Icon(
+                                imageVector = Icons.Outlined.Edit,
+                                contentDescription = "Type exact minutes",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            val next = (minutes + 5).coerceAtMost(180)
+                            if (next != minutes) {
+                                minutes = next
+                                exactDraft = next.toString()
+                                lastHapticStep = next / 5
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                        },
+                        shape = RoundedCornerShape(100.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("custom_duration_increase"),
+                    ) {
+                        Text(
+                            text = "+5m",
+                            style = TabularCaptionStyle.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "${minutes}m",
-                    style = TabularDisplayStyle,
-                    color = MaterialTheme.colorScheme.primary,
+                    text = if (isEditingExact) "Enter 1–180 minutes" else "Tap the minute readout to type an exact interval",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AnchorTheme.extendedColors.mutedText,
+                    textAlign = TextAlign.Center,
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+
+                if (isEditingExact) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = exactDraft,
+                            onValueChange = { raw ->
+                                exactDraft = raw.filter { it.isDigit() }.take(3)
+                            },
+                            label = { Text("Minutes (1-180)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Number,
+                                imeAction = ImeAction.Done,
+                            ),
+                            keyboardActions = KeyboardActions(onDone = { applyExactInput() }),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                unfocusedBorderColor = AnchorTheme.extendedColors.hairlineBorder,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("custom_duration_exact_input"),
+                        )
+                        OutlinedButton(
+                            onClick = applyExactInput,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("custom_duration_apply_exact"),
+                        ) {
+                            Text("Apply", color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
                 Slider(
-                    value = minutes.toFloat(),
+                    value = minutes.toFloat().coerceIn(5f, 180f),
                     onValueChange = { raw ->
-                        minutes = ((raw / 5f).roundToInt() * 5).coerceIn(5, 180)
+                        val snapped = ((raw / 5f).roundToInt() * 5).coerceIn(5, 180)
+                        val newStep = snapped / 5
+                        if (newStep != lastHapticStep) {
+                            lastHapticStep = newStep
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        minutes = snapped
+                        exactDraft = snapped.toString()
                     },
                     valueRange = 5f..180f,
                     colors = SliderDefaults.colors(
@@ -333,7 +501,9 @@ fun CustomDurationDialog(
                         activeTrackColor = MaterialTheme.colorScheme.primary,
                         inactiveTrackColor = AnchorTheme.extendedColors.hairlineBorder,
                     ),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("custom_duration_slider"),
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -345,7 +515,17 @@ fun CustomDurationDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(minutes) }) {
+            TextButton(
+                onClick = {
+                    val resolved = if (isEditingExact) {
+                        exactDraft.trim().toIntOrNull()?.coerceIn(1, 180) ?: minutes
+                    } else {
+                        minutes
+                    }
+                    onSave(resolved)
+                },
+                modifier = Modifier.testTag("custom_duration_confirm_button"),
+            ) {
                 Text("Set Duration", color = MaterialTheme.colorScheme.primary)
             }
         },
@@ -359,20 +539,428 @@ fun CustomDurationDialog(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun AddGatewayDialog(
+fun EditGatewayDialog(
+    gateway: ImpulseGatewayItem,
     onDismiss: () -> Unit,
-    onAdd: (name: String, dailyOpensLimit: Int, packageName: String) -> Unit,
+    onSaveSettings: (
+        opensLimit: Int,
+        dailyMinutesLimit: Int,
+        pauseSeconds: Int,
+        scheduleScope: GatewayScheduleScope,
+    ) -> Unit,
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    var name by remember { mutableStateOf("") }
-    var selectedPkg by remember { mutableStateOf("") }
-    var opensLimit by remember { mutableIntStateOf(4) }
-    var installedApps by remember {
-        mutableStateOf(com.example.data.apps.InstalledAppsHelper.defaultEntries)
+    var opensLimit by remember(gateway.id) { mutableIntStateOf(gateway.opensLimit.coerceIn(1, 12)) }
+    var dailyMinutesLimit by remember(gateway.id) { mutableIntStateOf(gateway.dailyMinutesLimit.coerceIn(0, 120)) }
+    var pauseSeconds by remember(gateway.id) { mutableIntStateOf(gateway.pauseSeconds.coerceIn(6, 15)) }
+    var scheduleScope by remember(gateway.id) { mutableStateOf(gateway.scheduleScope) }
+
+    val timeCapOptions = remember { listOf(0, 15, 20, 30, 45) }
+    val pauseOptions = remember { listOf(6, 10, 15) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.background,
+        shape = RoundedCornerShape(24.dp),
+        title = {
+            Text(
+                text = "Edit ${gateway.appName} Gateway",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Daily opens limit",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { opensLimit = (opensLimit - 1).coerceAtLeast(1) }) {
+                            Icon(Icons.Outlined.Remove, contentDescription = "Decrease limit")
+                        }
+                        Text(
+                            text = "${opensLimit}/day",
+                            style = TabularMetricStyle,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        IconButton(onClick = { opensLimit = (opensLimit + 1).coerceAtMost(12) }) {
+                            Icon(Icons.Outlined.Add, contentDescription = "Increase limit")
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Daily time cap",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        timeCapOptions.forEach { mins ->
+                            GatewayOptionChip(
+                                label = if (mins == 0) "Off" else "${mins}m/day",
+                                selected = dailyMinutesLimit == mins,
+                                onClick = { dailyMinutesLimit = mins },
+                                testTag = "edit_gateway_timecap_$mins",
+                            )
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Breathing pause duration",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        pauseOptions.forEach { secs ->
+                            GatewayOptionChip(
+                                label = "${secs}s",
+                                selected = pauseSeconds == secs,
+                                onClick = { pauseSeconds = secs },
+                                modifier = Modifier.weight(1f),
+                                testTag = "edit_gateway_pause_$secs",
+                            )
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Schedule scope",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        GatewayScheduleScope.entries.forEach { scope ->
+                            GatewayOptionChip(
+                                label = scope.label,
+                                selected = scheduleScope == scope,
+                                onClick = { scheduleScope = scope },
+                                testTag = "edit_gateway_scope_${scope.storageKey.lowercase()}",
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSaveSettings(opensLimit, dailyMinutesLimit, pauseSeconds, scheduleScope) },
+                modifier = Modifier.testTag("save_gateway_settings_button"),
+            ) {
+                Text("Save Settings", color = MaterialTheme.colorScheme.primary)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = AnchorTheme.extendedColors.mutedText)
+            }
+        },
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun IntentionPickerDialog(
+    currentIntention: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
+    val quickOptions = remember { listOf("Deep Work", "Exam Prep", "Coding", "Reading") }
+    var draft by remember(currentIntention) { mutableStateOf(currentIntention) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.background,
+        shape = RoundedCornerShape(24.dp),
+        title = {
+            Text(
+                text = "Current Focus Intention",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Name what deserves your full attention during this focus block.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AnchorTheme.extendedColors.mutedText,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    quickOptions.forEach { option ->
+                        val selected = draft.trim().equals(option, ignoreCase = true)
+                        Surface(
+                            shape = RoundedCornerShape(100.dp),
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                AnchorTheme.extendedColors.cardSubtle
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    AnchorTheme.extendedColors.hairlineBorder
+                                },
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(100.dp))
+                                .clickable { draft = option }
+                                .testTag("intention_chip_${option.lowercase().replace(" ", "_")}"),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            ) {
+                                Text(
+                                    text = option,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { if (it.length <= 48) draft = it },
+                    label = { Text("Custom intention") },
+                    placeholder = { Text("e.g., Ship feature spec") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = AnchorTheme.extendedColors.hairlineBorder,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("custom_intention_input"),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSave(draft.trim().ifEmpty { "Deep Work" }) },
+                modifier = Modifier.testTag("save_intention_button"),
+            ) {
+                Text("Save Intention", color = MaterialTheme.colorScheme.primary)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = AnchorTheme.extendedColors.mutedText)
+            }
+        },
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun QuickImpulseLogSheetContent(
+    onSelectTrigger: (triggerStorageKey: String) -> Unit,
+) {
+    val triggers = remember {
+        listOf(
+            "Boredom" to ImpulseTriggerOption.BOREDOM.storageKey,
+            "Stress" to ImpulseTriggerOption.STRESS.storageKey,
+            "FOMO" to ImpulseTriggerOption.FOMO.storageKey,
+            "Habit" to ImpulseTriggerOption.HABIT.storageKey,
+        )
     }
 
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp)
+            .padding(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        EditorialBadge(
+            text = "MINDFUL TRIGGER LOG",
+            dotColor = AnchorTheme.extendedColors.alertAccent,
+        )
+        Text(
+            text = "What triggered the urge?",
+            style = MaterialTheme.typography.headlineMedium,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        Text(
+            text = "Tap the cue behind this impulse to record a win (+15 Clarity XP) and update your Distraction Drivers.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = AnchorTheme.extendedColors.mutedText,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            triggers.forEach { (chipLabel, storageKey) ->
+                Surface(
+                    shape = RoundedCornerShape(100.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(100.dp))
+                        .clickable { onSelectTrigger(storageKey) }
+                        .testTag("quick_impulse_chip_${chipLabel.lowercase()}"),
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                    ) {
+                        Text(
+                            text = chipLabel,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GatewayOptionChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    testTag: String = "",
+) {
+    Surface(
+        shape = RoundedCornerShape(100.dp),
+        color = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            AnchorTheme.extendedColors.cardSubtle
+        },
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = if (selected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                AnchorTheme.extendedColors.hairlineBorder
+            },
+        ),
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(100.dp))
+            .clickable(onClick = onClick)
+            .then(if (testTag.isNotEmpty()) Modifier.testTag(testTag) else Modifier),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                ),
+                color = if (selected) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AddGatewayDialog(
+    onDismiss: () -> Unit,
+    onAddApps: (
+        apps: List<Pair<String, String>>,
+        dailyOpensLimit: Int,
+        dailyMinutesLimit: Int,
+        pauseSeconds: Int,
+        scheduleScope: GatewayScheduleScope,
+    ) -> Unit,
+) {
+    val context = LocalContext.current
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedApps by remember { mutableStateOf<Map<String, LaunchableAppInfo>>(emptyMap()) }
+    var activePreset by remember { mutableStateOf<GatewayQuickPreset?>(null) }
+    var opensLimit by remember { mutableIntStateOf(4) }
+    var dailyMinutesLimit by remember { mutableIntStateOf(20) }
+    var pauseSeconds by remember { mutableIntStateOf(6) }
+    var scheduleScope by remember { mutableStateOf(GatewayScheduleScope.ALL_DAY) }
+    var installedApps by remember { mutableStateOf(InstalledAppsHelper.defaultEntries) }
+
     LaunchedEffect(Unit) {
-        installedApps = com.example.data.apps.InstalledAppsHelper.loadLaunchableApps(context)
+        installedApps = InstalledAppsHelper.loadLaunchableApps(context)
+    }
+
+    val timeCapOptions = remember { listOf(0, 15, 20, 30, 45) }
+    val pauseOptions = remember { listOf(6, 10, 15) }
+
+    val applyQuickPreset: (GatewayQuickPreset) -> Unit = { preset ->
+        if (activePreset == preset) {
+            activePreset = null
+            selectedApps = emptyMap()
+        } else {
+            activePreset = preset
+            val matched = installedApps.filter { InstalledAppsHelper.matchesPreset(it, preset) }
+            val resolved = if (matched.isNotEmpty()) {
+                matched
+            } else {
+                when (preset) {
+                    GatewayQuickPreset.SOCIAL_MEDIA -> installedApps.filter {
+                        it.packageName == "com.instagram.android"
+                    }
+                    GatewayQuickPreset.SHORT_VIDEO -> installedApps.filter {
+                        it.packageName == "com.google.android.youtube" ||
+                            it.packageName == "com.zhiliaoapp.musically"
+                    }
+                    GatewayQuickPreset.GAMES -> emptyList()
+                }
+            }
+            selectedApps = resolved.associateBy { it.packageName }
+        }
+    }
+
+    val appsToSubmit = remember(selectedApps, searchQuery) {
+        when {
+            selectedApps.isNotEmpty() -> selectedApps.values.map { it.appLabel to it.packageName }
+            searchQuery.isNotBlank() -> listOf(searchQuery.trim() to "")
+            else -> emptyList()
+        }
     }
 
     AlertDialog(
@@ -387,13 +975,35 @@ fun AddGatewayDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                // Quick-select 1-tap preset chips
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Quick presets",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = AnchorTheme.extendedColors.mutedText,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        GatewayQuickPreset.entries.forEach { preset ->
+                            GatewayOptionChip(
+                                label = preset.label,
+                                selected = activePreset == preset,
+                                onClick = { applyQuickPreset(preset) },
+                                testTag = "gateway_preset_${preset.name.lowercase()}",
+                            )
+                        }
+                    }
+                }
+
                 OutlinedTextField(
-                    value = name,
-                    onValueChange = {
-                        name = it
-                        selectedPkg = ""
-                    },
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
                     label = { Text("Search installed apps") },
                     placeholder = { Text("Filter by app name or package...") },
                     leadingIcon = {
@@ -405,13 +1015,8 @@ fun AddGatewayDialog(
                         )
                     },
                     trailingIcon = {
-                        if (name.isNotEmpty()) {
-                            IconButton(
-                                onClick = {
-                                    name = ""
-                                    selectedPkg = ""
-                                },
-                            ) {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
                                 Icon(
                                     imageVector = Icons.Outlined.Close,
                                     contentDescription = "Clear search",
@@ -432,9 +1037,9 @@ fun AddGatewayDialog(
                         .testTag("add_gateway_search_input"),
                 )
 
-                val filtered = remember(installedApps, name) {
-                    val q = name.trim()
-                    if (q.isEmpty()) {
+                val filtered = remember(installedApps, searchQuery, selectedApps) {
+                    val q = searchQuery.trim()
+                    val base = if (q.isEmpty()) {
                         installedApps.take(15)
                     } else {
                         installedApps.filter {
@@ -442,17 +1047,32 @@ fun AddGatewayDialog(
                                 it.packageName.contains(q, ignoreCase = true)
                         }.take(15)
                     }
+                    // Keep preset-selected apps visible at top when search is empty
+                    if (q.isEmpty() && selectedApps.isNotEmpty()) {
+                        val selectedList = selectedApps.values.toList()
+                        (selectedList + base).distinctBy { it.packageName }.take(15)
+                    } else {
+                        base
+                    }
+                }
+
+                if (selectedApps.isNotEmpty()) {
+                    Text(
+                        text = "${selectedApps.size} app(s) selected",
+                        style = TabularCaptionStyle,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
                 }
 
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 200.dp)
+                        .heightIn(max = 176.dp)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     filtered.forEach { app ->
-                        val isSelected = selectedPkg == app.packageName && selectedPkg.isNotEmpty()
+                        val isSelected = selectedApps.containsKey(app.packageName)
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = if (isSelected) {
@@ -469,8 +1089,12 @@ fun AddGatewayDialog(
                                 .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable {
-                                    name = app.appLabel
-                                    selectedPkg = app.packageName
+                                    activePreset = null
+                                    selectedApps = if (isSelected) {
+                                        selectedApps - app.packageName
+                                    } else {
+                                        selectedApps + (app.packageName to app)
+                                    }
                                 },
                         ) {
                             Row(
@@ -482,13 +1106,13 @@ fun AddGatewayDialog(
                                         bitmap = app.icon,
                                         contentDescription = "${app.appLabel} icon",
                                         modifier = Modifier
-                                            .size(36.dp)
+                                            .size(34.dp)
                                             .clip(RoundedCornerShape(9.dp)),
                                     )
                                 } else {
                                     Box(
                                         modifier = Modifier
-                                            .size(36.dp)
+                                            .size(34.dp)
                                             .clip(RoundedCornerShape(9.dp))
                                             .background(MaterialTheme.colorScheme.primaryContainer),
                                         contentAlignment = Alignment.Center,
@@ -515,11 +1139,20 @@ fun AddGatewayDialog(
                                         maxLines = 1,
                                     )
                                 }
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.CheckCircle,
+                                        contentDescription = "Selected",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
                             }
                         }
                     }
                 }
 
+                // Daily opens limit
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -535,7 +1168,7 @@ fun AddGatewayDialog(
                             Icon(Icons.Outlined.Remove, contentDescription = "Decrease limit")
                         }
                         Text(
-                            text = opensLimit.toString(),
+                            text = "${opensLimit}/day",
                             style = TabularMetricStyle,
                             color = MaterialTheme.colorScheme.primary,
                         )
@@ -544,14 +1177,87 @@ fun AddGatewayDialog(
                         }
                     }
                 }
+
+                // Daily time cap option
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Daily time cap",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        timeCapOptions.forEach { mins ->
+                            GatewayOptionChip(
+                                label = if (mins == 0) "Off" else "${mins}m/day",
+                                selected = dailyMinutesLimit == mins,
+                                onClick = { dailyMinutesLimit = mins },
+                                testTag = "add_gateway_timecap_$mins",
+                            )
+                        }
+                    }
+                }
+
+                // Custom pause duration chips
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Pause duration",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        pauseOptions.forEach { secs ->
+                            GatewayOptionChip(
+                                label = "${secs}s",
+                                selected = pauseSeconds == secs,
+                                onClick = { pauseSeconds = secs },
+                                modifier = Modifier.weight(1f),
+                                testTag = "add_gateway_pause_$secs",
+                            )
+                        }
+                    }
+                }
+
+                // Schedule scope chips
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Schedule scope",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        GatewayScheduleScope.entries.forEach { scope ->
+                            GatewayOptionChip(
+                                label = scope.label,
+                                selected = scheduleScope == scope,
+                                onClick = { scheduleScope = scope },
+                                testTag = "add_gateway_scope_${scope.storageKey.lowercase()}",
+                            )
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
             TextButton(
-                onClick = { onAdd(name, opensLimit, selectedPkg) },
-                enabled = name.isNotBlank(),
+                onClick = {
+                    onAddApps(appsToSubmit, opensLimit, dailyMinutesLimit, pauseSeconds, scheduleScope)
+                },
+                enabled = appsToSubmit.isNotEmpty(),
+                modifier = Modifier.testTag("confirm_add_gateway_button"),
             ) {
-                Text("Add Gateway", color = MaterialTheme.colorScheme.primary)
+                Text(
+                    text = if (appsToSubmit.size > 1) "Add ${appsToSubmit.size} Gateways" else "Add Gateway",
+                    color = MaterialTheme.colorScheme.primary,
+                )
             }
         },
         dismissButton = {
@@ -1000,7 +1706,7 @@ fun StreakShieldDialog(
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
                                     text = if (needsRestore) {
-                                        "Anchor Pro restores your Streak Shield instantly with zero ads."
+                                        "Anchor Pro restores your Streak Shield automatically."
                                     } else {
                                         "All weekly Streak Shields are active and protecting your streak."
                                     },

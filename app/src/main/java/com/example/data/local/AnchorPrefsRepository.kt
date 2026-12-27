@@ -2,6 +2,7 @@ package com.example.data.local
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.example.audio.FocusSoundscapeEngine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -58,6 +59,20 @@ enum class ConsistencyTier(
     }
 }
 
+enum class GatewayScheduleScope(
+    val storageKey: String,
+    val label: String,
+) {
+    ALL_DAY("ALL_DAY", "All Day"),
+    FOCUS_SESSIONS_ONLY("FOCUS_SESSIONS_ONLY", "Focus Sessions Only"),
+    OUTSIDE_WORK_HOURS("OUTSIDE_WORK_HOURS", "Outside Work Hours");
+
+    companion object {
+        fun fromStorageKey(key: String?): GatewayScheduleScope =
+            entries.firstOrNull { it.storageKey.equals(key, ignoreCase = true) } ?: ALL_DAY
+    }
+}
+
 data class ImpulseGatewayItem(
     val id: String,
     val appName: String,
@@ -68,6 +83,9 @@ data class ImpulseGatewayItem(
     val packageName: String = "",
     val activePassUntilMs: Long = 0L,
     val cooldownUntilMs: Long = 0L,
+    val dailyMinutesLimit: Int = 20,
+    val pauseSeconds: Int = 6,
+    val scheduleScope: GatewayScheduleScope = GatewayScheduleScope.ALL_DAY,
 ) {
     val isLimitReached: Boolean
         get() = opensUsed >= opensLimit
@@ -114,7 +132,16 @@ data class AttentionRhythmItem(
     val isEnabled: Boolean = true,
     val completedThisWeek: Int = 5,
     val targetThisWeek: Int = 6,
+    val snoozedUntilMs: Long = 0L,
 ) {
+    fun isSnoozedNow(nowMs: Long = System.currentTimeMillis()): Boolean =
+        snoozedUntilMs > nowMs
+
+    fun remainingSnoozeMinutes(nowMs: Long = System.currentTimeMillis()): Int {
+        if (snoozedUntilMs <= nowMs) return 0
+        return (((snoozedUntilMs - nowMs) + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
+    }
+
     val timeWindowLabel: String
         get() = "${formatClock12h(startHour, startMinute)} - ${formatClock12h(endHour, endMinute)}"
 
@@ -263,6 +290,7 @@ data class AnchorInteractiveState(
     val customDurationMinutes: Int = 60,
     val isCustomPresetSelected: Boolean = false,
     val ulyssesPactEnabled: Boolean = false,
+    val sessionIntention: String = "Deep Work",
     val budgetUsedMinutes: Int = 41,
     val activeTriggerTag: String = "",
     val triggerCounts: Map<String, Int> = defaultTriggerCounts(),
@@ -275,6 +303,13 @@ data class AnchorInteractiveState(
     val linkedGoogleName: String = "",
     val linkedGoogleEmail: String = "",
     val partnerInviteCount: Int = 0,
+    val pairedPartnerCode: String = "",
+    val pairedPartnerConnectedAtMs: Long = 0L,
+    val soundscapeVolume: Float = 0.7f,
+    val autoStartScreenFreeRest: Boolean = false,
+    val preRhythmWarningEnabled: Boolean = false,
+    val sundayDigestEnabled: Boolean = false,
+    val dailyBudgetMinutesSnapshot: Int = AnchorUserPreferences.DEFAULT_BUDGET_MINUTES,
 ) {
     val consistencyTier: ConsistencyTier
         get() = ConsistencyTier.forStats(focusIntegrityStreak, clarityXp)
@@ -415,6 +450,10 @@ class AnchorPrefsRepository(context: Context) {
     private val _state = MutableStateFlow(loadFromPrefs())
     val state: StateFlow<AnchorInteractiveState> = _state.asStateFlow()
 
+    init {
+        FocusSoundscapeEngine.setVolume(_state.value.soundscapeVolume)
+    }
+
     private fun loadFromPrefs(): AnchorInteractiveState {
         val gatewaysJson = prefs.getString(KEY_GATEWAYS, null)
         val gateways = if (gatewaysJson != null) {
@@ -485,6 +524,8 @@ class AnchorPrefsRepository(context: Context) {
             customDurationMinutes = prefs.getInt(KEY_CUSTOM_MINUTES, 60),
             isCustomPresetSelected = prefs.getBoolean(KEY_IS_CUSTOM_PRESET, false),
             ulyssesPactEnabled = prefs.getBoolean(KEY_ULYSSES_PACT, false),
+            sessionIntention = prefs.getString(KEY_SESSION_INTENTION, "Deep Work")
+                ?.takeIf { it.isNotBlank() } ?: "Deep Work",
             budgetUsedMinutes = prefs.getInt(KEY_BUDGET_USED_MINUTES, 41),
             activeTriggerTag = prefs.getString(KEY_ACTIVE_TRIGGER, "") ?: "",
             triggerCounts = triggerCounts,
@@ -497,6 +538,19 @@ class AnchorPrefsRepository(context: Context) {
             linkedGoogleName = prefs.getString(KEY_LINKED_GOOGLE_NAME, "") ?: "",
             linkedGoogleEmail = prefs.getString(KEY_LINKED_GOOGLE_EMAIL, "") ?: "",
             partnerInviteCount = prefs.getInt(KEY_PARTNER_INVITE_COUNT, 0),
+            pairedPartnerCode = prefs.getString(KEY_PAIRED_PARTNER_CODE, "") ?: "",
+            pairedPartnerConnectedAtMs = prefs.getLong(KEY_PAIRED_PARTNER_SINCE, 0L),
+            soundscapeVolume = prefs.getFloat(KEY_SOUNDSCAPE_VOLUME, 0.7f).coerceIn(0f, 1f),
+            autoStartScreenFreeRest = prefs.getBoolean(KEY_AUTO_START_REST, false),
+            preRhythmWarningEnabled = prefs.getBoolean(KEY_PRE_RHYTHM_WARNING, false),
+            sundayDigestEnabled = prefs.getBoolean(KEY_SUNDAY_DIGEST, false),
+            dailyBudgetMinutesSnapshot = prefs.getInt(
+                KEY_DAILY_BUDGET_SNAPSHOT,
+                AnchorUserPreferences.DEFAULT_BUDGET_MINUTES,
+            ).coerceIn(
+                AnchorUserPreferences.MIN_BUDGET_MINUTES,
+                AnchorUserPreferences.MAX_BUDGET_MINUTES,
+            ),
         )
     }
 
@@ -524,6 +578,7 @@ class AnchorPrefsRepository(context: Context) {
             .putInt(KEY_CUSTOM_MINUTES, s.customDurationMinutes)
             .putBoolean(KEY_IS_CUSTOM_PRESET, s.isCustomPresetSelected)
             .putBoolean(KEY_ULYSSES_PACT, s.ulyssesPactEnabled)
+            .putString(KEY_SESSION_INTENTION, s.sessionIntention)
             .putInt(KEY_BUDGET_USED_MINUTES, s.budgetUsedMinutes)
             .putString(KEY_ACTIVE_TRIGGER, s.activeTriggerTag)
             .putString(KEY_TRIGGER_COUNTS, serializeTriggerCounts(s.triggerCounts))
@@ -536,6 +591,13 @@ class AnchorPrefsRepository(context: Context) {
             .putString(KEY_LINKED_GOOGLE_NAME, s.linkedGoogleName)
             .putString(KEY_LINKED_GOOGLE_EMAIL, s.linkedGoogleEmail)
             .putInt(KEY_PARTNER_INVITE_COUNT, s.partnerInviteCount)
+            .putString(KEY_PAIRED_PARTNER_CODE, s.pairedPartnerCode)
+            .putLong(KEY_PAIRED_PARTNER_SINCE, s.pairedPartnerConnectedAtMs)
+            .putFloat(KEY_SOUNDSCAPE_VOLUME, s.soundscapeVolume)
+            .putBoolean(KEY_AUTO_START_REST, s.autoStartScreenFreeRest)
+            .putBoolean(KEY_PRE_RHYTHM_WARNING, s.preRhythmWarningEnabled)
+            .putBoolean(KEY_SUNDAY_DIGEST, s.sundayDigestEnabled)
+            .putInt(KEY_DAILY_BUDGET_SNAPSHOT, s.dailyBudgetMinutesSnapshot)
             .apply()
     }
 
@@ -574,6 +636,34 @@ class AnchorPrefsRepository(context: Context) {
         }
     }
 
+    fun pairAccountabilityPartner(rawCode: String): Result<String> {
+        val normalized = rawCode.trim().uppercase()
+        val pactCodeRegex = Regex("^ANC-[A-Z0-9]{4}$")
+        if (!pactCodeRegex.matches(normalized)) {
+            return Result.failure(IllegalArgumentException("Enter an 8-character Pact Code like ANC-4829"))
+        }
+        if (normalized == _state.value.guestFocusId.uppercase()) {
+            return Result.failure(IllegalArgumentException("Paste a friend's Pact Code rather than your own"))
+        }
+        val now = System.currentTimeMillis()
+        updateAndPersist { current ->
+            current.copy(
+                pairedPartnerCode = normalized,
+                pairedPartnerConnectedAtMs = now,
+            )
+        }
+        return Result.success(normalized)
+    }
+
+    fun unpairAccountabilityPartner() {
+        updateAndPersist { current ->
+            current.copy(
+                pairedPartnerCode = "",
+                pairedPartnerConnectedAtMs = 0L,
+            )
+        }
+    }
+
     fun reloadFromPrefs() {
         _state.value = loadFromPrefs()
     }
@@ -583,6 +673,77 @@ class AnchorPrefsRepository(context: Context) {
     }
 
     fun isDarkThemeSnapshot(): Boolean = prefs.getBoolean(KEY_IS_DARK_THEME, false)
+
+    fun setOnboardingCompletedSnapshot(completed: Boolean) {
+        prefs.edit().putBoolean(KEY_ONBOARDING_COMPLETED_SNAPSHOT, completed).apply()
+    }
+
+    fun isOnboardingCompletedSnapshot(): Boolean =
+        prefs.getBoolean(KEY_ONBOARDING_COMPLETED_SNAPSHOT, false)
+
+    fun syncDailyBudgetSnapshot(minutes: Int) {
+        val clamped = minutes.coerceIn(
+            AnchorUserPreferences.MIN_BUDGET_MINUTES,
+            AnchorUserPreferences.MAX_BUDGET_MINUTES,
+        )
+        if (_state.value.dailyBudgetMinutesSnapshot == clamped &&
+            prefs.contains(KEY_DAILY_BUDGET_SNAPSHOT)
+        ) {
+            return
+        }
+        updateAndPersist { it.copy(dailyBudgetMinutesSnapshot = clamped) }
+    }
+
+    fun getRemainingBudgetMinutesSnapshot(): Int {
+        val s = _state.value
+        return (s.dailyBudgetMinutesSnapshot - s.budgetUsedMinutes).coerceAtLeast(0)
+    }
+
+    fun setSoundscapeVolume(volume: Float) {
+        val clamped = volume.coerceIn(0f, 1f)
+        FocusSoundscapeEngine.setVolume(clamped)
+        updateAndPersist { it.copy(soundscapeVolume = clamped) }
+    }
+
+    fun setAutoStartScreenFreeRest(enabled: Boolean) {
+        updateAndPersist { it.copy(autoStartScreenFreeRest = enabled) }
+    }
+
+    fun setPreRhythmWarningEnabled(enabled: Boolean) {
+        updateAndPersist { it.copy(preRhythmWarningEnabled = enabled) }
+    }
+
+    fun setSundayDigestEnabled(enabled: Boolean) {
+        updateAndPersist { it.copy(sundayDigestEnabled = enabled) }
+    }
+
+    fun applyOnboardingGateways(apps: List<Pair<String, String>>) {
+        val cleaned = apps.mapNotNull { (name, pkg) ->
+            val cleanName = name.trim()
+            if (cleanName.isEmpty()) null else cleanName to pkg.trim()
+        }.distinctBy { (name, pkg) ->
+            pkg.ifBlank { name.lowercase() }
+        }
+        if (cleaned.isEmpty()) return
+        val maxItems = if (_state.value.isProUnlocked) cleaned.size else AnchorInteractiveState.FREE_GATEWAY_LIMIT
+        val now = System.currentTimeMillis()
+        val chosen = cleaned.take(maxItems).mapIndexed { index, (appName, pkgName) ->
+            val existing = _state.value.gateways.firstOrNull {
+                (pkgName.isNotBlank() && it.packageName.equals(pkgName, ignoreCase = true)) ||
+                    it.appName.equals(appName, ignoreCase = true)
+            }
+            existing ?: ImpulseGatewayItem(
+                id = "gw_onb_${now}_$index",
+                appName = appName,
+                opensUsed = 0,
+                opensLimit = 4,
+                category = "App",
+                resistedCount = 0,
+                packageName = pkgName,
+            )
+        }
+        updateAndPersist { it.copy(gateways = chosen) }
+    }
 
     fun recordAccessibilityDisclosureAccepted() {
         prefs.edit().putBoolean(KEY_ACCESSIBILITY_DISCLOSURE_ACCEPTED, true).commit()
@@ -605,7 +766,7 @@ class AnchorPrefsRepository(context: Context) {
             .putInt(KEY_TIMER_PAUSED_REMAINING_SEC, remainingSeconds)
             .putLong(KEY_TIMER_END_EPOCH_MS, endEpochMs)
             .putBoolean(KEY_TIMER_BROKEN_BY_SERVICE, false)
-            .apply()
+            .commit()
     }
 
     fun clearActiveTimer() {
@@ -615,7 +776,7 @@ class AnchorPrefsRepository(context: Context) {
             .putLong(KEY_TIMER_END_EPOCH_MS, 0L)
             .putInt(KEY_TIMER_PAUSED_REMAINING_SEC, 0)
             .putBoolean(KEY_TIMER_BROKEN_BY_SERVICE, false)
-            .apply()
+            .commit()
     }
 
     fun emergencyBreakFromService() {
@@ -625,7 +786,7 @@ class AnchorPrefsRepository(context: Context) {
             .putLong(KEY_TIMER_END_EPOCH_MS, 0L)
             .putInt(KEY_TIMER_PAUSED_REMAINING_SEC, 0)
             .putBoolean(KEY_TIMER_BROKEN_BY_SERVICE, true)
-            .apply()
+            .commit()
     }
 
     fun consumeEmergencyBreakFromService(): Boolean {
@@ -644,6 +805,24 @@ class AnchorPrefsRepository(context: Context) {
         } else {
             prefs.getInt(KEY_TIMER_PAUSED_REMAINING_SEC, 0).coerceAtLeast(0)
         }
+    }
+
+    fun getTimerTotalSeconds(): Int {
+        val stored = prefs.getInt(KEY_TIMER_TOTAL_SEC, 0)
+        return if (stored > 0) stored else _state.value.selectedPresetMinutes * 60
+    }
+
+    fun isTimerPausedNow(): Boolean {
+        val paused = prefs.getBoolean(KEY_TIMER_PAUSED, false)
+        val isBreak = prefs.getBoolean(KEY_TIMER_IS_BREAK, false)
+        return paused && !isBreak && prefs.getInt(KEY_TIMER_PAUSED_REMAINING_SEC, 0) > 0
+    }
+
+    fun hasExpiredRunningFocusTimer(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val running = prefs.getBoolean(KEY_TIMER_RUNNING, false)
+        val isBreak = prefs.getBoolean(KEY_TIMER_IS_BREAK, false)
+        val endEpochMs = prefs.getLong(KEY_TIMER_END_EPOCH_MS, 0L)
+        return running && !isBreak && endEpochMs in 1L..nowMs
     }
 
     fun isFocusTimerRunningNow(nowMs: Long = System.currentTimeMillis()): Boolean {
@@ -681,6 +860,19 @@ class AnchorPrefsRepository(context: Context) {
         val running = prefs.getBoolean(KEY_TIMER_RUNNING, false)
         val isBreak = prefs.getBoolean(KEY_TIMER_IS_BREAK, false)
         return running && isBreak && remainingTimerSecondsNow(nowMs) > 0
+    }
+
+    fun isRestTimerRunningNow(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val running = prefs.getBoolean(KEY_TIMER_RUNNING, false)
+        val isBreak = prefs.getBoolean(KEY_TIMER_IS_BREAK, false)
+        return running && isBreak && remainingTimerSecondsNow(nowMs) > 0
+    }
+
+    fun hasExpiredRunningRestTimer(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val running = prefs.getBoolean(KEY_TIMER_RUNNING, false)
+        val isBreak = prefs.getBoolean(KEY_TIMER_IS_BREAK, false)
+        val endEpochMs = prefs.getLong(KEY_TIMER_END_EPOCH_MS, 0L)
+        return running && isBreak && endEpochMs in 1L..nowMs
     }
 
     fun hasActivePassForPackage(
@@ -745,6 +937,60 @@ class AnchorPrefsRepository(context: Context) {
         val matchedGateway = findGatewayForApp(packageName, appLabel)
         val gwCooldown = matchedGateway?.cooldownUntilMs ?: 0L
         return if (gwCooldown > nowMs) gwCooldown else 0L
+    }
+
+    fun recordStepBackCooldown(
+        packageName: String,
+        appLabel: String = "",
+        durationMs: Long = STEP_BACK_COOLDOWN_MS,
+    ) {
+        val now = System.currentTimeMillis()
+        val cooldownUntil = now + durationMs
+        val matchedGateway = findGatewayForApp(packageName, appLabel)
+        val targetPkg = packageName.trim().ifBlank { matchedGateway?.packageName.orEmpty().trim() }
+        val existingRaw = prefs.getString(KEY_STEP_BACK_COOLDOWNS_JSON, null)
+        val obj = runCatching {
+            if (existingRaw.isNullOrBlank()) JSONObject() else JSONObject(existingRaw)
+        }.getOrElse { JSONObject() }
+        if (targetPkg.isNotBlank()) {
+            obj.put(targetPkg, cooldownUntil)
+        }
+        if (matchedGateway != null) {
+            obj.put(matchedGateway.id, cooldownUntil)
+        }
+        prefs.edit().putString(KEY_STEP_BACK_COOLDOWNS_JSON, obj.toString()).commit()
+    }
+
+    fun hasStepBackCooldownForPackage(
+        packageName: String,
+        appLabel: String = "",
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        val raw = prefs.getString(KEY_STEP_BACK_COOLDOWNS_JSON, null) ?: return false
+        val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return false
+        if (packageName.isNotBlank() && obj.optLong(packageName, 0L) > nowMs) {
+            return true
+        }
+        val matchedGateway = findGatewayForApp(packageName, appLabel)
+        return matchedGateway != null && obj.optLong(matchedGateway.id, 0L) > nowMs
+    }
+
+    fun isGatewayActiveUnderSchedule(
+        gateway: ImpulseGatewayItem,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        return when (gateway.scheduleScope) {
+            GatewayScheduleScope.ALL_DAY -> true
+            GatewayScheduleScope.FOCUS_SESSIONS_ONLY -> isFocusTimerRunningNow(nowMs)
+            GatewayScheduleScope.OUTSIDE_WORK_HOURS -> {
+                val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
+                val day = cal.get(Calendar.DAY_OF_WEEK)
+                val isWeekday = day in Calendar.MONDAY..Calendar.FRIDAY
+                val hour = cal.get(Calendar.HOUR_OF_DAY)
+                val isWorkHours = isWeekday && hour in 9 until 17
+                !isWorkHours
+            }
+        }
     }
 
     fun todayDateKey(nowMs: Long = System.currentTimeMillis()): String {
@@ -889,6 +1135,7 @@ class AnchorPrefsRepository(context: Context) {
         nowMs: Long = System.currentTimeMillis(),
     ): Boolean {
         if (!rhythm.isEnabled) return false
+        if (rhythm.isSnoozedNow(nowMs)) return false
         val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
         val dayIndex = when (cal.get(Calendar.DAY_OF_WEEK)) {
             Calendar.MONDAY -> 0
@@ -971,18 +1218,31 @@ class AnchorPrefsRepository(context: Context) {
         }
     }
 
+    fun setSessionIntention(intention: String) {
+        val clean = intention.trim().take(48).ifEmpty { "Deep Work" }
+        updateAndPersist { it.copy(sessionIntention = clean) }
+    }
+
     fun setProUnlocked(unlocked: Boolean) {
         updateAndPersist { current ->
             current.copy(isProUnlocked = unlocked)
         }
     }
 
-    fun completeFocusSession(durationMinutes: Int, wasUlyssesPact: Boolean, xpAwarded: Int = 25) {
+    fun completeFocusSession(
+        durationMinutes: Int,
+        wasUlyssesPact: Boolean,
+        xpAwarded: Int = 25,
+        sessionTitle: String? = null,
+    ) {
         val now = System.currentTimeMillis()
         updateAndPersist { current ->
+            val resolvedTitle = sessionTitle?.trim()?.takeIf { it.isNotEmpty() }
+                ?: current.sessionIntention.takeIf { it.isNotBlank() }
+                ?: if (wasUlyssesPact) "Ulysses Pact Session" else "Intentional Anchor"
             val record = FocusSessionRecord(
                 id = "sess_$now",
-                title = if (wasUlyssesPact) "Ulysses Pact Session" else "Intentional Anchor",
+                title = resolvedTitle,
                 durationMinutes = durationMinutes,
                 isUlyssesPact = wasUlyssesPact,
                 clarityXpAwarded = xpAwarded,
@@ -990,19 +1250,45 @@ class AnchorPrefsRepository(context: Context) {
             )
             current.copy(
                 clarityXp = current.clarityXp + xpAwarded,
-                recentSessions = (listOf(record) + current.recentSessions).take(12),
+                recentSessions = (listOf(record) + current.recentSessions).take(50),
             )
         }
     }
 
-    fun recordResistedImpulse(triggerTag: String, gatewayId: String? = null, xpAwarded: Int = 15) {
+    fun awardRoomCompletionXp(
+        roomTitle: String,
+        durationMinutes: Int = 30,
+        xpAwarded: Int = 25,
+    ) {
+        completeFocusSession(
+            durationMinutes = durationMinutes,
+            wasUlyssesPact = false,
+            xpAwarded = xpAwarded,
+            sessionTitle = "Circle: $roomTitle",
+        )
+    }
+
+    fun recordResistedImpulse(
+        triggerTag: String,
+        gatewayId: String? = null,
+        packageName: String = "",
+        xpAwarded: Int = 10,
+    ) {
+        var resolvedPkg = packageName.trim()
+        var resolvedLabel = ""
         updateAndPersist { current ->
             val updatedTriggers = current.triggerCounts.toMutableMap().apply {
                 put(triggerTag, (get(triggerTag) ?: 0) + 1)
             }
             val updatedGateways = if (gatewayId != null) {
                 current.gateways.map { gw ->
-                    if (gw.id == gatewayId) gw.copy(resistedCount = gw.resistedCount + 1) else gw
+                    if (gw.id == gatewayId) {
+                        if (resolvedPkg.isBlank()) resolvedPkg = gw.packageName
+                        resolvedLabel = gw.appName
+                        gw.copy(resistedCount = gw.resistedCount + 1)
+                    } else {
+                        gw
+                    }
                 }
             } else {
                 current.gateways
@@ -1013,6 +1299,13 @@ class AnchorPrefsRepository(context: Context) {
                 activeTriggerTag = triggerTag,
                 triggerCounts = updatedTriggers,
                 gateways = updatedGateways,
+            )
+        }
+        if (resolvedPkg.isNotBlank() || gatewayId != null) {
+            recordStepBackCooldown(
+                packageName = resolvedPkg,
+                appLabel = resolvedLabel,
+                durationMs = STEP_BACK_COOLDOWN_MS,
             )
         }
     }
@@ -1095,6 +1388,9 @@ class AnchorPrefsRepository(context: Context) {
         opensLimit: Int,
         category: String = "App",
         packageName: String = "",
+        dailyMinutesLimit: Int = 20,
+        pauseSeconds: Int = 6,
+        scheduleScope: GatewayScheduleScope = GatewayScheduleScope.ALL_DAY,
     ): Boolean {
         val current = _state.value
         if (!current.isProUnlocked && current.gateways.size >= AnchorInteractiveState.FREE_GATEWAY_LIMIT) {
@@ -1103,17 +1399,110 @@ class AnchorPrefsRepository(context: Context) {
         val cleanName = appName.trim()
         if (cleanName.isEmpty()) return false
         updateAndPersist { state ->
+            val existingMatch = state.gateways.any {
+                (packageName.isNotBlank() && it.packageName.equals(packageName, ignoreCase = true)) ||
+                    it.appName.equals(cleanName, ignoreCase = true)
+            }
+            if (existingMatch) return@updateAndPersist state
             val newItem = ImpulseGatewayItem(
-                id = "gw_${System.currentTimeMillis()}",
+                id = "gw_${System.currentTimeMillis()}_${state.gateways.size}",
                 appName = cleanName,
                 opensUsed = 0,
                 opensLimit = opensLimit.coerceIn(1, 12),
                 category = category,
                 packageName = packageName,
+                dailyMinutesLimit = dailyMinutesLimit.coerceIn(0, 240),
+                pauseSeconds = pauseSeconds.coerceIn(6, 30),
+                scheduleScope = scheduleScope,
             )
             state.copy(gateways = state.gateways + newItem)
         }
         return true
+    }
+
+    fun addGatewaysBatch(
+        apps: List<Pair<String, String>>,
+        opensLimit: Int,
+        dailyMinutesLimit: Int,
+        pauseSeconds: Int,
+        scheduleScope: GatewayScheduleScope,
+    ): Int {
+        var addedCount = 0
+        updateAndPersist { state ->
+            val remainingSlots = if (state.isProUnlocked) {
+                Int.MAX_VALUE
+            } else {
+                (AnchorInteractiveState.FREE_GATEWAY_LIMIT - state.gateways.size).coerceAtLeast(0)
+            }
+            if (remainingSlots <= 0) return@updateAndPersist state
+
+            val updated = state.gateways.toMutableList()
+            val now = System.currentTimeMillis()
+            apps.forEachIndexed { index, (appName, pkgName) ->
+                if (addedCount >= remainingSlots) return@forEachIndexed
+                val cleanName = appName.trim()
+                val cleanPkg = pkgName.trim()
+                if (cleanName.isEmpty()) return@forEachIndexed
+                val duplicate = updated.any {
+                    (cleanPkg.isNotBlank() && it.packageName.equals(cleanPkg, ignoreCase = true)) ||
+                        it.appName.equals(cleanName, ignoreCase = true)
+                }
+                if (!duplicate) {
+                    updated.add(
+                        ImpulseGatewayItem(
+                            id = "gw_${now}_${addedCount}_$index",
+                            appName = cleanName,
+                            opensUsed = 0,
+                            opensLimit = opensLimit.coerceIn(1, 12),
+                            category = "App",
+                            packageName = cleanPkg,
+                            dailyMinutesLimit = dailyMinutesLimit.coerceIn(0, 240),
+                            pauseSeconds = pauseSeconds.coerceIn(6, 30),
+                            scheduleScope = scheduleScope,
+                        ),
+                    )
+                    addedCount += 1
+                }
+            }
+            state.copy(gateways = updated)
+        }
+        return addedCount
+    }
+
+    fun updateGatewayLimit(gatewayId: String, newLimit: Int) {
+        val cleanLimit = newLimit.coerceIn(1, 12)
+        updateAndPersist { current ->
+            current.copy(
+                gateways = current.gateways.map { gw ->
+                    if (gw.id == gatewayId) gw.copy(opensLimit = cleanLimit) else gw
+                },
+            )
+        }
+    }
+
+    fun updateGatewaySettings(
+        gatewayId: String,
+        opensLimit: Int,
+        dailyMinutesLimit: Int,
+        pauseSeconds: Int,
+        scheduleScope: GatewayScheduleScope,
+    ) {
+        updateAndPersist { current ->
+            current.copy(
+                gateways = current.gateways.map { gw ->
+                    if (gw.id == gatewayId) {
+                        gw.copy(
+                            opensLimit = opensLimit.coerceIn(1, 12),
+                            dailyMinutesLimit = dailyMinutesLimit.coerceIn(0, 240),
+                            pauseSeconds = pauseSeconds.coerceIn(6, 30),
+                            scheduleScope = scheduleScope,
+                        )
+                    } else {
+                        gw
+                    }
+                },
+            )
+        }
     }
 
     fun removeGateway(gatewayId: String) {
@@ -1147,15 +1536,31 @@ class AnchorPrefsRepository(context: Context) {
         return true
     }
 
-    /** Returns false when blocked by the Free 1-active-schedule limit. */
-    fun addOrUpdateRhythm(item: AttentionRhythmItem): Boolean {
-        val current = _state.value
-        val existing = current.rhythms.find { it.id == item.id }
-        val activeOthers = current.rhythms.count { it.isEnabled && it.id != item.id }
-        if (item.isEnabled && !current.isProUnlocked && activeOthers >= AnchorInteractiveState.FREE_ACTIVE_RHYTHM_LIMIT) {
-            return false
-        }
+    fun addBlueprintRhythm(item: AttentionRhythmItem): Boolean {
+        val enabledItem = item.copy(isEnabled = true)
         updateAndPersist { state ->
+            val alreadyExists = state.rhythms.any {
+                it.title.equals(enabledItem.title, ignoreCase = true)
+            }
+            val updatedList = if (alreadyExists) {
+                state.rhythms.map {
+                    if (it.title.equals(enabledItem.title, ignoreCase = true)) {
+                        it.copy(isEnabled = true)
+                    } else {
+                        it
+                    }
+                }
+            } else {
+                state.rhythms + enabledItem
+            }
+            state.copy(rhythms = updatedList)
+        }
+        return true
+    }
+
+    fun addOrUpdateRhythm(item: AttentionRhythmItem): Boolean {
+        updateAndPersist { state ->
+            val existing = state.rhythms.find { it.id == item.id }
             val updatedList = if (existing != null) {
                 state.rhythms.map { if (it.id == item.id) item else it }
             } else {
@@ -1166,29 +1571,189 @@ class AnchorPrefsRepository(context: Context) {
         return true
     }
 
-    /** Returns false when enabling a 2nd schedule on the Free tier. */
     fun toggleRhythmEnabled(rhythmId: String, enabled: Boolean): Boolean {
-        val current = _state.value
-        if (enabled && !current.isProUnlocked) {
-            val activeOthers = current.rhythms.count { it.isEnabled && it.id != rhythmId }
-            if (activeOthers >= AnchorInteractiveState.FREE_ACTIVE_RHYTHM_LIMIT) {
-                return false
-            }
-        }
         updateAndPersist { state ->
             state.copy(
                 rhythms = state.rhythms.map {
-                    if (it.id == rhythmId) it.copy(isEnabled = enabled) else it
+                    if (it.id == rhythmId) {
+                        it.copy(
+                            isEnabled = enabled,
+                            snoozedUntilMs = if (!enabled) 0L else it.snoozedUntilMs,
+                        )
+                    } else {
+                        it
+                    }
                 },
             )
         }
         return true
     }
 
+    fun updateRhythmDays(rhythmId: String, daysActive: Set<Int>) {
+        if (daysActive.isEmpty()) return
+        val sanitized = daysActive.filter { it in 0..6 }.toSet()
+        if (sanitized.isEmpty()) return
+        updateAndPersist { state ->
+            state.copy(
+                rhythms = state.rhythms.map {
+                    if (it.id == rhythmId) it.copy(daysActive = sanitized) else it
+                },
+            )
+        }
+    }
+
+    fun snoozeRhythm30Minutes(
+        rhythmId: String,
+        useShield: Boolean,
+        reflectionNote: String = "",
+    ): Boolean {
+        val current = _state.value
+        val target = current.rhythms.firstOrNull { it.id == rhythmId } ?: return false
+        if (!target.isEnabled) return false
+        if (useShield) {
+            if (current.weeklyShieldsRemaining <= 0) return false
+        } else {
+            if (reflectionNote.trim().length < 12) return false
+        }
+        val snoozedUntil = System.currentTimeMillis() + 30L * 60_000L
+        updateAndPersist { state ->
+            state.copy(
+                weeklyShieldsUsed = if (useShield) state.weeklyShieldsUsed + 1 else state.weeklyShieldsUsed,
+                rhythms = state.rhythms.map {
+                    if (it.id == rhythmId) it.copy(snoozedUntilMs = snoozedUntil) else it
+                },
+            )
+        }
+        return true
+    }
+
+    fun resumeSnoozedRhythm(rhythmId: String) {
+        updateAndPersist { state ->
+            state.copy(
+                rhythms = state.rhythms.map {
+                    if (it.id == rhythmId) it.copy(snoozedUntilMs = 0L) else it
+                },
+            )
+        }
+    }
+
     fun deleteRhythm(rhythmId: String) {
         updateAndPersist { current ->
             current.copy(rhythms = current.rhythms.filterNot { it.id == rhythmId })
         }
+    }
+
+    fun exportBackupJson(): String {
+        val s = _state.value
+        val root = JSONObject()
+        root.put("backupVersion", 1)
+        root.put("exportedAtMs", System.currentTimeMillis())
+        root.put(KEY_GUEST_FOCUS_ID, s.guestFocusId)
+        root.put(KEY_DISPLAY_NAME, s.displayName)
+        root.put(KEY_STREAK, s.focusIntegrityStreak)
+        root.put(KEY_CLARITY_XP, s.clarityXp)
+        root.put(KEY_RESISTED_IMPULSES, s.resistedImpulses)
+        root.put(KEY_MINDFUL_PASSES, s.mindfulPassesCount)
+        root.put(KEY_SHIELDS_USED, s.weeklyShieldsUsed)
+        root.put(KEY_SHIELDS_TOTAL, s.weeklyShieldsTotal)
+        root.put(KEY_PRO_UNLOCKED, s.isProUnlocked)
+        root.put(KEY_ULYSSES_FRICTION_LEVEL, s.ulyssesFrictionLevel.storageKey)
+        root.put(KEY_PRESET_MINUTES, s.selectedPresetMinutes)
+        root.put(KEY_CUSTOM_MINUTES, s.customDurationMinutes)
+        root.put(KEY_IS_CUSTOM_PRESET, s.isCustomPresetSelected)
+        root.put(KEY_ULYSSES_PACT, s.ulyssesPactEnabled)
+        root.put(KEY_SESSION_INTENTION, s.sessionIntention)
+        root.put(KEY_BUDGET_USED_MINUTES, s.budgetUsedMinutes)
+        root.put(KEY_ACTIVE_TRIGGER, s.activeTriggerTag)
+        root.put(KEY_TRIGGER_COUNTS, JSONObject(serializeTriggerCounts(s.triggerCounts)))
+        root.put(KEY_GATEWAYS, JSONArray(serializeGateways(s.gateways)))
+        root.put(KEY_SESSIONS, JSONArray(serializeSessions(s.recentSessions)))
+        root.put(KEY_RHYTHMS, JSONArray(serializeRhythms(s.rhythms)))
+        root.put(KEY_PARTNER_INVITE_COUNT, s.partnerInviteCount)
+        root.put(KEY_PAIRED_PARTNER_CODE, s.pairedPartnerCode)
+        root.put(KEY_PAIRED_PARTNER_SINCE, s.pairedPartnerConnectedAtMs)
+        root.put(KEY_SOUNDSCAPE_VOLUME, s.soundscapeVolume.toDouble())
+        root.put(KEY_AUTO_START_REST, s.autoStartScreenFreeRest)
+        root.put(KEY_PRE_RHYTHM_WARNING, s.preRhythmWarningEnabled)
+        root.put(KEY_SUNDAY_DIGEST, s.sundayDigestEnabled)
+        root.put(KEY_DAILY_BUDGET_SNAPSHOT, s.dailyBudgetMinutesSnapshot)
+        return root.toString(2)
+    }
+
+    fun importBackupJson(rawJson: String): Result<Unit> = runCatching {
+        val root = JSONObject(rawJson)
+        if (!root.has(KEY_GUEST_FOCUS_ID) && !root.has(KEY_CLARITY_XP) && !root.has(KEY_GATEWAYS)) {
+            error("Unrecognized Anchor backup format")
+        }
+        val current = _state.value
+        val triggerObj = root.optJSONObject(KEY_TRIGGER_COUNTS)
+        val parsedTriggers = if (triggerObj != null) {
+            parseTriggerCounts(triggerObj.toString())
+        } else {
+            current.triggerCounts
+        }
+        val gwArray = root.optJSONArray(KEY_GATEWAYS)
+        val parsedGateways = if (gwArray != null) {
+            parseGateways(gwArray.toString())
+        } else {
+            current.gateways
+        }
+        val sessionsArray = root.optJSONArray(KEY_SESSIONS)
+        val parsedSessions = if (sessionsArray != null) {
+            parseSessions(sessionsArray.toString())
+        } else {
+            current.recentSessions
+        }
+        val rhythmsArray = root.optJSONArray(KEY_RHYTHMS)
+        val parsedRhythms = if (rhythmsArray != null) {
+            parseRhythms(rhythmsArray.toString())
+        } else {
+            current.rhythms
+        }
+        val friction = UlyssesFrictionLevel.fromStorageKey(
+            root.optString(KEY_ULYSSES_FRICTION_LEVEL, current.ulyssesFrictionLevel.storageKey),
+        )
+        val restored = current.copy(
+            guestFocusId = root.optString(KEY_GUEST_FOCUS_ID, current.guestFocusId).ifBlank { current.guestFocusId },
+            displayName = root.optString(KEY_DISPLAY_NAME, current.displayName).ifBlank { current.displayName },
+            focusIntegrityStreak = root.optInt(KEY_STREAK, current.focusIntegrityStreak).coerceAtLeast(0),
+            clarityXp = root.optInt(KEY_CLARITY_XP, current.clarityXp).coerceAtLeast(0),
+            resistedImpulses = root.optInt(KEY_RESISTED_IMPULSES, current.resistedImpulses).coerceAtLeast(0),
+            mindfulPassesCount = root.optInt(KEY_MINDFUL_PASSES, current.mindfulPassesCount).coerceAtLeast(0),
+            weeklyShieldsUsed = root.optInt(KEY_SHIELDS_USED, current.weeklyShieldsUsed).coerceAtLeast(0),
+            weeklyShieldsTotal = root.optInt(KEY_SHIELDS_TOTAL, current.weeklyShieldsTotal).coerceAtLeast(1),
+            isProUnlocked = root.optBoolean(KEY_PRO_UNLOCKED, current.isProUnlocked),
+            ulyssesFrictionLevel = friction,
+            ironcladModeEnabled = friction == UlyssesFrictionLevel.IRONCLAD,
+            selectedPresetMinutes = root.optInt(KEY_PRESET_MINUTES, current.selectedPresetMinutes).coerceIn(1, 180),
+            customDurationMinutes = root.optInt(KEY_CUSTOM_MINUTES, current.customDurationMinutes).coerceIn(1, 180),
+            isCustomPresetSelected = root.optBoolean(KEY_IS_CUSTOM_PRESET, current.isCustomPresetSelected),
+            ulyssesPactEnabled = root.optBoolean(KEY_ULYSSES_PACT, current.ulyssesPactEnabled),
+            sessionIntention = root.optString(KEY_SESSION_INTENTION, current.sessionIntention).ifBlank { "Deep Work" },
+            budgetUsedMinutes = root.optInt(KEY_BUDGET_USED_MINUTES, current.budgetUsedMinutes).coerceAtLeast(0),
+            activeTriggerTag = root.optString(KEY_ACTIVE_TRIGGER, current.activeTriggerTag),
+            triggerCounts = parsedTriggers,
+            gateways = parsedGateways,
+            recentSessions = parsedSessions,
+            rhythms = parsedRhythms,
+            partnerInviteCount = root.optInt(KEY_PARTNER_INVITE_COUNT, current.partnerInviteCount).coerceAtLeast(0),
+            pairedPartnerCode = root.optString(KEY_PAIRED_PARTNER_CODE, current.pairedPartnerCode),
+            pairedPartnerConnectedAtMs = root.optLong(KEY_PAIRED_PARTNER_SINCE, current.pairedPartnerConnectedAtMs),
+            soundscapeVolume = root.optDouble(KEY_SOUNDSCAPE_VOLUME, current.soundscapeVolume.toDouble()).toFloat().coerceIn(0f, 1f),
+            autoStartScreenFreeRest = root.optBoolean(KEY_AUTO_START_REST, current.autoStartScreenFreeRest),
+            preRhythmWarningEnabled = root.optBoolean(KEY_PRE_RHYTHM_WARNING, current.preRhythmWarningEnabled),
+            sundayDigestEnabled = root.optBoolean(KEY_SUNDAY_DIGEST, current.sundayDigestEnabled),
+            dailyBudgetMinutesSnapshot = root.optInt(
+                KEY_DAILY_BUDGET_SNAPSHOT,
+                current.dailyBudgetMinutesSnapshot,
+            ).coerceIn(
+                AnchorUserPreferences.MIN_BUDGET_MINUTES,
+                AnchorUserPreferences.MAX_BUDGET_MINUTES,
+            ),
+        )
+        FocusSoundscapeEngine.setVolume(restored.soundscapeVolume)
+        _state.value = restored
+        saveToPrefs(restored)
     }
 
     fun serializeGateways(list: List<ImpulseGatewayItem>): String {
@@ -1204,7 +1769,10 @@ class AnchorPrefsRepository(context: Context) {
                     .put("resistedCount", item.resistedCount)
                     .put("packageName", item.packageName)
                     .put("activePassUntilMs", item.activePassUntilMs)
-                    .put("cooldownUntilMs", item.cooldownUntilMs),
+                    .put("cooldownUntilMs", item.cooldownUntilMs)
+                    .put("dailyMinutesLimit", item.dailyMinutesLimit)
+                    .put("pauseSeconds", item.pauseSeconds)
+                    .put("scheduleScope", item.scheduleScope.storageKey),
             )
         }
         return array.toString()
@@ -1226,6 +1794,9 @@ class AnchorPrefsRepository(context: Context) {
                         packageName = obj.optString("packageName", ""),
                         activePassUntilMs = obj.optLong("activePassUntilMs", 0L),
                         cooldownUntilMs = obj.optLong("cooldownUntilMs", 0L),
+                        dailyMinutesLimit = obj.optInt("dailyMinutesLimit", 20),
+                        pauseSeconds = obj.optInt("pauseSeconds", 6),
+                        scheduleScope = GatewayScheduleScope.fromStorageKey(obj.optString("scheduleScope", null)),
                     ),
                 )
             }
@@ -1288,7 +1859,8 @@ class AnchorPrefsRepository(context: Context) {
                     .put("iconKey", item.iconKey)
                     .put("isEnabled", item.isEnabled)
                     .put("completedThisWeek", item.completedThisWeek)
-                    .put("targetThisWeek", item.targetThisWeek),
+                    .put("targetThisWeek", item.targetThisWeek)
+                    .put("snoozedUntilMs", item.snoozedUntilMs),
             )
         }
         return array.toString()
@@ -1327,6 +1899,7 @@ class AnchorPrefsRepository(context: Context) {
                         isEnabled = obj.optBoolean("isEnabled", true),
                         completedThisWeek = obj.optInt("completedThisWeek", 5),
                         targetThisWeek = obj.optInt("targetThisWeek", 6),
+                        snoozedUntilMs = obj.optLong("snoozedUntilMs", 0L),
                     ),
                 )
             }
@@ -1368,6 +1941,7 @@ class AnchorPrefsRepository(context: Context) {
         private const val KEY_CUSTOM_MINUTES = "custom_duration_minutes"
         private const val KEY_IS_CUSTOM_PRESET = "is_custom_preset_selected"
         private const val KEY_ULYSSES_PACT = "ulysses_pact_enabled"
+        private const val KEY_SESSION_INTENTION = "session_intention"
         private const val KEY_BUDGET_USED_MINUTES = "budget_used_minutes"
         private const val KEY_ACTIVE_TRIGGER = "active_trigger_tag"
         private const val KEY_TRIGGER_COUNTS = "trigger_counts_json"
@@ -1385,17 +1959,27 @@ class AnchorPrefsRepository(context: Context) {
         private const val KEY_BREAK_END_EPOCH_MS = "break_timer_end_epoch_ms"
         private const val KEY_PACKAGE_PASSES_JSON = "package_active_passes_json"
         private const val KEY_PACKAGE_COOLDOWNS_JSON = "package_cooldowns_json"
+        private const val KEY_STEP_BACK_COOLDOWNS_JSON = "package_step_back_cooldowns_json"
         private const val KEY_PASS_INTENTIONS_JSON = "package_pass_intentions_json"
         private const val KEY_LAST_MINDFUL_INTENTION = "last_mindful_pass_intention"
         private const val KEY_DAILY_OPENS_PREFIX = "daily_opens_"
         private const val KEY_HELD_NOTIF_PREFIX = "held_notif_count_"
         private const val MANDATORY_COOLDOWN_MINUTES = 15
+        private const val STEP_BACK_COOLDOWN_MS = 60_000L
         private const val KEY_GUEST_FOCUS_ID = "guest_focus_id"
         private const val KEY_DISPLAY_NAME = "profile_display_name"
         private const val KEY_IS_GOOGLE_LINKED = "is_google_account_linked"
         private const val KEY_LINKED_GOOGLE_NAME = "linked_google_name"
         private const val KEY_LINKED_GOOGLE_EMAIL = "linked_google_email"
         private const val KEY_PARTNER_INVITE_COUNT = "partner_invite_count"
+        private const val KEY_PAIRED_PARTNER_CODE = "paired_partner_code"
+        private const val KEY_PAIRED_PARTNER_SINCE = "paired_partner_connected_at_ms"
         private const val KEY_ACCESSIBILITY_DISCLOSURE_ACCEPTED = "accessibility_disclosure_accepted"
+        private const val KEY_SOUNDSCAPE_VOLUME = "soundscape_volume"
+        private const val KEY_AUTO_START_REST = "auto_start_screen_free_rest"
+        private const val KEY_PRE_RHYTHM_WARNING = "pre_rhythm_warning_enabled"
+        private const val KEY_SUNDAY_DIGEST = "sunday_digest_enabled"
+        private const val KEY_DAILY_BUDGET_SNAPSHOT = "daily_budget_minutes_snapshot"
+        private const val KEY_ONBOARDING_COMPLETED_SNAPSHOT = "onboarding_completed"
     }
 }

@@ -25,6 +25,8 @@ object DoomscrollNotifier {
     private const val CHECK_IN_NOTIFICATION_ID = 4501
     private const val PASS_REMINDER_NOTIFICATION_ID = 4502
     private const val SESSION_COMPLETE_NOTIFICATION_ID = 4503
+    private const val PRE_RHYTHM_NOTIFICATION_ID = 4504
+    private const val SUNDAY_DIGEST_NOTIFICATION_ID = 4505
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -158,6 +160,67 @@ object DoomscrollNotifier {
 
         return runCatching {
             NotificationManagerCompat.from(context).notify(SESSION_COMPLETE_NOTIFICATION_ID, notification)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun sendPreRhythmWarningNotification(
+        context: Context,
+        rhythmTitle: String,
+        rhythmId: String = "",
+    ): Boolean {
+        if (!hasNotificationPermission(context)) return false
+        ensureChannels(context)
+
+        val cleanTitle = rhythmTitle.trim().ifBlank { "Attention Rhythm" }
+        val body = "Take a slow breath and wrap up open tabs before your boundary activates in 5 minutes."
+        val notifId = PRE_RHYTHM_NOTIFICATION_ID + (rhythmId.hashCode() and 0x7F)
+
+        val notification = NotificationCompat.Builder(context, MINDFUL_ALERTS_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("$cleanTitle starts in 5 minutes")
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setContentIntent(buildMainActivityPendingIntent(context, requestCode = 4504))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setAutoCancel(true)
+            .build()
+
+        return runCatching {
+            NotificationManagerCompat.from(context).notify(notifId, notification)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun sendWeeklySundayDigestNotification(
+        context: Context,
+        hoursReclaimedLabel: String,
+        topDriver: String,
+        focusIntegrityScore: Int,
+        consistencyTierTitle: String,
+    ): Boolean {
+        if (!hasNotificationPermission(context)) return false
+        ensureChannels(context)
+
+        val cleanDriver = topDriver.trim().ifBlank { "Habit Loop" }
+        val body = "$hoursReclaimedLabel reclaimed · Top trigger: $cleanDriver · Focus Integrity: $focusIntegrityScore ($consistencyTierTitle)."
+
+        val notification = NotificationCompat.Builder(context, MINDFUL_ALERTS_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("Sunday Reflection Digest")
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setContentIntent(buildMainActivityPendingIntent(context, requestCode = 4505))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setAutoCancel(true)
+            .build()
+
+        return runCatching {
+            NotificationManagerCompat.from(context).notify(SUNDAY_DIGEST_NOTIFICATION_ID, notification)
             true
         }.getOrDefault(false)
     }

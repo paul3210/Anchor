@@ -505,10 +505,79 @@ private fun BreathPacerOverlayContent(
                 }
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(18.dp))
+
+            if (isBreathComplete) {
+                val quickIntentions = remember {
+                    listOf("Reply to Message", "Specific Search", "Just Browsing")
+                }
+                Text(
+                    text = "What are you opening ${gateway.appName} for?",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("overlay_intention_checkin_prompt"),
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    quickIntentions.forEach { option ->
+                        val selected = intentionText.trim().equals(option, ignoreCase = true)
+                        Surface(
+                            shape = RoundedCornerShape(100.dp),
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                AnchorTheme.extendedColors.cardSubtle
+                            },
+                            border = BorderStroke(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    AnchorTheme.extendedColors.hairlineBorder
+                                },
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(100.dp))
+                                .clickable { intentionText = option }
+                                .testTag("overlay_intent_chip_${option.lowercase().replace(" ", "_")}"),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            ) {
+                                Text(
+                                    text = option,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                if (intentionText.trim().equals("Just Browsing", ignoreCase = true)) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Notice the autopilot loop — stepping back earns +10 XP.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AnchorTheme.extendedColors.alertAccent,
+                    )
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+            }
 
             AnchorPrimaryButton(
-                text = "Step Back (+15 Clarity XP)",
+                text = "Step Back (+10 XP)",
                 onClick = { onStepBack(selectedTrigger) },
                 testTag = "overlay_step_back_button",
             )

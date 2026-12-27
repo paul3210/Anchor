@@ -12,6 +12,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Air
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.HourglassTop
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Lock
@@ -46,11 +48,13 @@ import androidx.compose.material.icons.outlined.NotificationsPaused
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.SelfImprovement
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Spa
 import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -59,16 +63,18 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -81,13 +87,20 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -100,6 +113,7 @@ import com.example.data.apps.InstalledAppsHelper
 import com.example.data.local.AnchorInteractiveState
 import com.example.data.local.CalmDigestSummary
 import com.example.data.local.FocusSessionRecord
+import com.example.data.local.GatewayScheduleScope
 import com.example.data.local.ImpulseGatewayItem
 import com.example.data.local.UlyssesFrictionLevel
 import com.example.monetization.findActivity
@@ -129,14 +143,20 @@ fun AnchorHomeScreen(
     isDarkTheme: Boolean,
     onToggleTheme: () -> Unit,
     onSelectPreset: (minutes: Int, isCustom: Boolean) -> Unit,
+    onSetSessionIntention: (String) -> Unit,
     onToggleUlyssesPact: (Boolean) -> Unit,
     onSelectUlyssesFrictionLevel: (UlyssesFrictionLevel) -> Unit,
     onStartOrResumeTimer: () -> Unit,
     onPauseTimer: () -> Unit,
+    onSkipRestTimer: () -> Unit,
     onEmergencyBreak: () -> Unit,
+    onSetSoundscapeVolume: (Float) -> Unit,
+    onToggleAutoStartRest: (Boolean) -> Unit,
+    onToggleSundayDigest: (Boolean) -> Unit,
+    onPreviewSundayDigest: () -> Unit,
     onResistImpulse: (triggerTag: String, gatewayId: String?) -> Unit,
-    onEnterMindfully: (triggerTag: String, gatewayId: String?, intention: String) -> Unit,
-    onAddGateway: (name: String, limit: Int, packageName: String) -> Unit,
+    onAddGatewaysBatch: (apps: List<Pair<String, String>>, opensLimit: Int, dailyMinutesLimit: Int, pauseSeconds: Int, scheduleScope: GatewayScheduleScope) -> Unit,
+    onUpdateGatewaySettings: (gatewayId: String, opensLimit: Int, dailyMinutesLimit: Int, pauseSeconds: Int, scheduleScope: GatewayScheduleScope) -> Unit,
     onRemoveGateway: (id: String) -> Unit,
     onSetProUnlocked: (Boolean) -> Unit,
     onRestoreStreakShield: (Boolean) -> Unit,
@@ -144,16 +164,16 @@ fun AnchorHomeScreen(
     onOpenOverlay: (ActiveInterceptionOverlay) -> Unit,
     onShowBanner: (String) -> Unit,
     onResumeSync: () -> Unit,
-    isAuthBusy: Boolean,
     onSaveDisplayName: (String) -> Unit,
-    onContinueWithGoogle: () -> Unit,
-    onSignOut: () -> Unit,
+    onExportBackupJson: () -> String,
+    onImportBackupJson: (String) -> Result<Unit>,
     onAccessibilityDisclosureAccepted: () -> Unit,
     soundscapeEngine: SoundscapeEngine,
     modifier: Modifier = Modifier,
 ) {
-    var breathSheetGateway by remember { mutableStateOf<ImpulseGatewayItem?>(null) }
-    var showBreathSheet by remember { mutableStateOf(false) }
+    var showQuickImpulseSheet by remember { mutableStateOf(false) }
+    var showIntentionDialog by remember { mutableStateOf(false) }
+    var editingGateway by remember { mutableStateOf<ImpulseGatewayItem?>(null) }
     var showEmergencyBreakDialog by remember { mutableStateOf(false) }
     var showCustomDurationDialog by remember { mutableStateOf(false) }
     var showAddGatewayDialog by remember { mutableStateOf(false) }
@@ -275,6 +295,7 @@ fun AnchorHomeScreen(
             item {
                 FocusTimerHeroCard(
                     timerState = uiState.timerState,
+                    sessionIntention = interactive.sessionIntention,
                     selectedPresetMinutes = interactive.selectedPresetMinutes,
                     customDurationMinutes = interactive.customDurationMinutes,
                     isCustomSelected = interactive.isCustomPresetSelected,
@@ -282,6 +303,9 @@ fun AnchorHomeScreen(
                     ulyssesFrictionLevel = interactive.ulyssesFrictionLevel,
                     isProUnlocked = interactive.isProUnlocked,
                     activeSoundscape = activeFocusSoundscape,
+                    soundscapeVolume = interactive.soundscapeVolume,
+                    autoStartScreenFreeRest = interactive.autoStartScreenFreeRest,
+                    onEditIntention = { showIntentionDialog = true },
                     onSelectSoundscape = { option ->
                         if (option.isPro && !interactive.isProUnlocked) {
                             showPaywallSheet = true
@@ -292,17 +316,17 @@ fun AnchorHomeScreen(
                             FocusSoundscapeEngine.play(option)
                         }
                     },
+                    onSoundscapeVolumeChange = onSetSoundscapeVolume,
+                    onToggleAutoStartRest = onToggleAutoStartRest,
                     onSelectPreset = onSelectPreset,
                     onOpenCustomDuration = { showCustomDurationDialog = true },
                     onToggleUlyssesPact = onToggleUlyssesPact,
                     onSelectUlyssesFrictionLevel = onSelectUlyssesFrictionLevel,
                     onStartOrResume = onStartOrResumeTimer,
                     onPause = onPauseTimer,
+                    onSkipRest = onSkipRestTimer,
                     onOpenEmergencyBreak = { showEmergencyBreakDialog = true },
-                    onOpenBreathPacer = {
-                        breathSheetGateway = null
-                        showBreathSheet = true
-                    },
+                    onOpenImpulseLog = { showQuickImpulseSheet = true },
                 )
             }
 
@@ -310,6 +334,9 @@ fun AnchorHomeScreen(
                 ProgressMetricsRow(
                     streakDays = interactive.focusIntegrityStreak,
                     clarityXp = interactive.clarityXp,
+                    budgetMinutes = uiState.preferences.dailyAttentionBudgetMinutes,
+                    usedMinutes = interactive.budgetUsedMinutes,
+                    remainingMinutes = uiState.remainingBudgetMinutes,
                     shieldsRemaining = interactive.weeklyShieldsRemaining,
                     shieldsTotal = interactive.weeklyShieldsTotal,
                     onClickShields = { showStreakShieldDialog = true },
@@ -331,17 +358,7 @@ fun AnchorHomeScreen(
                 ImpulseGatewaysCard(
                     gateways = interactive.gateways,
                     isProUnlocked = interactive.isProUnlocked,
-                    onTestPause = { gateway ->
-                        when {
-                            gateway.hasActiveCooldown() -> onOpenOverlay(
-                                ActiveInterceptionOverlay.BreathPacer(gateway, gateway.cooldownUntilMs),
-                            )
-                            gateway.isLimitReached && !gateway.hasActivePass() -> onOpenOverlay(
-                                ActiveInterceptionOverlay.LimitReachedCoolOff(gateway),
-                            )
-                            else -> onOpenOverlay(ActiveInterceptionOverlay.BreathPacer(gateway))
-                        }
-                    },
+                    onEditGateway = { gateway -> editingGateway = gateway },
                     onRemoveGateway = onRemoveGateway,
                     onAddClick = {
                         if (!interactive.isProUnlocked &&
@@ -356,46 +373,6 @@ fun AnchorHomeScreen(
             }
 
             item {
-                val sampleGateway = interactive.gateways.firstOrNull()
-                    ?: ImpulseGatewayItem(
-                        id = "preview_youtube",
-                        appName = "YouTube",
-                        opensUsed = 1,
-                        opensLimit = 3,
-                        category = "Video",
-                        packageName = "com.google.android.youtube",
-                    )
-                val limitReachedGateway = interactive.gateways.firstOrNull { it.isLimitReached }
-                    ?: sampleGateway.copy(opensUsed = sampleGateway.opensLimit)
-
-                FocusGuardCard(
-                    hasNotificationPermission = hasNotificationPermission,
-                    onEnableNotifications = requestNotificationPermissionOrSettings,
-                    onSendTestCheckIn = {
-                        val sent = DoomscrollNotifier.sendGentleCheckIn(
-                            context = context,
-                            appName = sampleGateway.appName,
-                            continuousMinutes = 45,
-                        )
-                        if (sent) {
-                            onShowBanner("Sent 45m mindful check-in notification")
-                        } else {
-                            requestNotificationPermissionOrSettings()
-                        }
-                    },
-                    onPreviewUlysses = {
-                        onOpenOverlay(ActiveInterceptionOverlay.UlyssesFocus(sampleGateway.appName))
-                    },
-                    onPreviewBreathPacer = {
-                        onOpenOverlay(ActiveInterceptionOverlay.BreathPacer(sampleGateway))
-                    },
-                    onPreviewLimitReached = {
-                        onOpenOverlay(ActiveInterceptionOverlay.LimitReachedCoolOff(limitReachedGateway))
-                    },
-                )
-            }
-
-            item {
                 RecentSessionsCard(sessions = interactive.recentSessions.take(4))
             }
 
@@ -405,26 +382,20 @@ fun AnchorHomeScreen(
         }
     }
 
-    // 6-Second Breath Pacer Sheet (Log an Impulse + Test Pause)
-    if (showBreathSheet) {
+    // Quick "Log an Impulse" Bottom Sheet (Boredom, Stress, FOMO, Habit)
+    if (showQuickImpulseSheet) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
-            onDismissRequest = { showBreathSheet = false },
+            onDismissRequest = { showQuickImpulseSheet = false },
             sheetState = sheetState,
             containerColor = MaterialTheme.colorScheme.background,
             contentColor = MaterialTheme.colorScheme.onBackground,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         ) {
-            BreathPacerSheetContent(
-                gatewayContext = breathSheetGateway,
-                initialTrigger = uiState.effectiveTriggerTag,
-                onStepBack = { triggerTag ->
-                    onResistImpulse(triggerTag, breathSheetGateway?.id)
-                    showBreathSheet = false
-                },
-                onEnterMindfully = { triggerTag, gatewayId, intention ->
-                    onEnterMindfully(triggerTag, gatewayId, intention)
-                    showBreathSheet = false
+            QuickImpulseLogSheetContent(
+                onSelectTrigger = { triggerKey ->
+                    onResistImpulse(triggerKey, null)
+                    showQuickImpulseSheet = false
                 },
             )
         }
@@ -478,9 +449,32 @@ fun AnchorHomeScreen(
     if (showAddGatewayDialog) {
         AddGatewayDialog(
             onDismiss = { showAddGatewayDialog = false },
-            onAdd = { name, limit, packageName ->
+            onAddApps = { apps, limit, minutesCap, pauseSec, scope ->
                 showAddGatewayDialog = false
-                onAddGateway(name, limit, packageName)
+                onAddGatewaysBatch(apps, limit, minutesCap, pauseSec, scope)
+            },
+        )
+    }
+
+    editingGateway?.let { targetGateway ->
+        EditGatewayDialog(
+            gateway = targetGateway,
+            onDismiss = { editingGateway = null },
+            onSaveSettings = { newLimit, minutesCap, pauseSec, scope ->
+                onUpdateGatewaySettings(targetGateway.id, newLimit, minutesCap, pauseSec, scope)
+                editingGateway = null
+                onShowBanner("${targetGateway.appName} gateway updated")
+            },
+        )
+    }
+
+    if (showIntentionDialog) {
+        IntentionPickerDialog(
+            currentIntention = interactive.sessionIntention,
+            onDismiss = { showIntentionDialog = false },
+            onSave = { intention ->
+                onSetSessionIntention(intention)
+                showIntentionDialog = false
             },
         )
     }
@@ -503,6 +497,7 @@ fun AnchorHomeScreen(
 
     val completedMinutes = uiState.sessionCompletedDurationMinutes
     if (completedMinutes != null) {
+        val completedXp = uiState.sessionCompletedXpAwarded
         AlertDialog(
             onDismissRequest = onDismissSessionComplete,
             containerColor = MaterialTheme.colorScheme.background,
@@ -510,7 +505,7 @@ fun AnchorHomeScreen(
             title = {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
                     EditorialBadge(
-                        text = "+25 CLARITY XP",
+                        text = "+$completedXp CLARITY XP",
                         dotColor = MaterialTheme.colorScheme.primary,
                     )
                     Spacer(modifier = Modifier.height(10.dp))
@@ -600,8 +595,20 @@ fun AnchorHomeScreen(
         )
     }
 
-    // Profile & Settings Sheet (includes "Keep Anchor Reliable" battery diagnostic card)
+    // Profile & Sanctuary Settings Sheet
     if (showSettingsSheet) {
+        val sampleGateway = interactive.gateways.firstOrNull()
+            ?: ImpulseGatewayItem(
+                id = "preview_youtube",
+                appName = "YouTube",
+                opensUsed = 1,
+                opensLimit = 3,
+                category = "Video",
+                packageName = "com.google.android.youtube",
+            )
+        val limitReachedGateway = interactive.gateways.firstOrNull { it.isLimitReached }
+            ?: sampleGateway.copy(opensUsed = sampleGateway.opensLimit)
+
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { showSettingsSheet = false },
@@ -612,7 +619,6 @@ fun AnchorHomeScreen(
         ) {
             ProfileSettingsSheetContent(
                 interactive = interactive,
-                isAuthBusy = isAuthBusy,
                 isDarkTheme = isDarkTheme,
                 isAccessibilityEnabled = isAccessibilityEnabled,
                 isOverlayGranted = isOverlayGranted,
@@ -621,8 +627,9 @@ fun AnchorHomeScreen(
                 isBatteryUnrestricted = isBatteryUnrestricted,
                 detectedManufacturer = remember { BatteryOptimizationHelper.detectManufacturerGroup() },
                 onSaveDisplayName = onSaveDisplayName,
-                onContinueWithGoogle = onContinueWithGoogle,
-                onSignOut = onSignOut,
+                onExportBackupJson = onExportBackupJson,
+                onImportBackupJson = onImportBackupJson,
+                onShowBanner = onShowBanner,
                 onToggleTheme = onToggleTheme,
                 onRequestAccessibility = {
                     showSettingsSheet = false
@@ -640,6 +647,41 @@ fun AnchorHomeScreen(
                 onRequestUnrestrictedBattery = {
                     BatteryOptimizationHelper.openIgnoreBatteryOptimizations(context)
                 },
+                onTestPause = {
+                    showSettingsSheet = false
+                    when {
+                        sampleGateway.hasActiveCooldown() -> onOpenOverlay(
+                            ActiveInterceptionOverlay.BreathPacer(sampleGateway, sampleGateway.cooldownUntilMs),
+                        )
+                        sampleGateway.isLimitReached && !sampleGateway.hasActivePass() -> onOpenOverlay(
+                            ActiveInterceptionOverlay.LimitReachedCoolOff(sampleGateway),
+                        )
+                        else -> onOpenOverlay(ActiveInterceptionOverlay.BreathPacer(sampleGateway))
+                    }
+                },
+                onTest45mCheckIn = {
+                    val sent = DoomscrollNotifier.sendGentleCheckIn(
+                        context = context,
+                        appName = sampleGateway.appName,
+                        continuousMinutes = 45,
+                    )
+                    if (sent) {
+                        onShowBanner("Sent 45m mindful check-in notification")
+                    } else {
+                        requestNotificationPermissionOrSettings()
+                    }
+                },
+                onPreviewUlysses = {
+                    showSettingsSheet = false
+                    onOpenOverlay(ActiveInterceptionOverlay.UlyssesFocus(sampleGateway.appName))
+                },
+                onPreviewCoolOff = {
+                    showSettingsSheet = false
+                    onOpenOverlay(ActiveInterceptionOverlay.LimitReachedCoolOff(limitReachedGateway))
+                },
+                onToggleAutoStartRest = onToggleAutoStartRest,
+                onToggleSundayDigest = onToggleSundayDigest,
+                onPreviewSundayDigest = onPreviewSundayDigest,
                 onToggleSimulatePro = onSetProUnlocked,
             )
         }
@@ -778,6 +820,7 @@ private fun AnchorTopHeader(
 @Composable
 private fun FocusTimerHeroCard(
     timerState: AnchorTimerState,
+    sessionIntention: String,
     selectedPresetMinutes: Int,
     customDurationMinutes: Int,
     isCustomSelected: Boolean,
@@ -785,26 +828,38 @@ private fun FocusTimerHeroCard(
     ulyssesFrictionLevel: UlyssesFrictionLevel,
     isProUnlocked: Boolean,
     activeSoundscape: FocusSoundscapeOption,
+    soundscapeVolume: Float,
+    autoStartScreenFreeRest: Boolean,
+    onEditIntention: () -> Unit,
     onSelectSoundscape: (FocusSoundscapeOption) -> Unit,
+    onSoundscapeVolumeChange: (Float) -> Unit,
+    onToggleAutoStartRest: (Boolean) -> Unit,
     onSelectPreset: (minutes: Int, isCustom: Boolean) -> Unit,
     onOpenCustomDuration: () -> Unit,
     onToggleUlyssesPact: (Boolean) -> Unit,
     onSelectUlyssesFrictionLevel: (UlyssesFrictionLevel) -> Unit,
     onStartOrResume: () -> Unit,
     onPause: () -> Unit,
+    onSkipRest: () -> Unit,
     onOpenEmergencyBreak: () -> Unit,
-    onOpenBreathPacer: () -> Unit,
+    onOpenImpulseLog: () -> Unit,
 ) {
-    val rawProgress = if (timerState.totalSeconds > 0) {
-        (timerState.totalSeconds - timerState.remainingSeconds).toFloat() / timerState.totalSeconds.toFloat()
+    val haptic = LocalHapticFeedback.current
+    val rawProgress = if (timerState.isActive) {
+        if (timerState.totalSeconds > 0) {
+            (timerState.totalSeconds - timerState.remainingSeconds).toFloat() / timerState.totalSeconds.toFloat()
+        } else {
+            0f
+        }
     } else {
-        0f
+        (selectedPresetMinutes.coerceIn(5, 180) / 180f).coerceIn(0.03f, 1f)
     }
     val animatedProgress by animateFloatAsState(
         targetValue = rawProgress.coerceIn(0f, 1f),
-        animationSpec = tween(400),
+        animationSpec = tween(if (timerState.isActive) 400 else 140),
         label = "focus_ring_progress",
     )
+    var lastDialMinutes by remember(selectedPresetMinutes) { mutableIntStateOf(selectedPresetMinutes) }
 
     val trackColor = AnchorTheme.extendedColors.hairlineBorder
     val progressColor = MaterialTheme.colorScheme.primary
@@ -819,18 +874,84 @@ private fun FocusTimerHeroCard(
         ) {
             EditorialBadge(
                 text = when {
+                    timerState.isRestMode -> "SCREEN-FREE REST"
                     timerState.isRunning && ulyssesPactEnabled -> "ULYSSES PACT LOCKED"
                     timerState.isRunning -> "SESSION IN PROGRESS"
                     timerState.isPaused -> "SESSION PAUSED"
                     else -> "PREFRONTAL FOCUS"
                 },
-                dotColor = if (timerState.isRunning && ulyssesPactEnabled) accentDot else progressColor,
+                dotColor = if (timerState.isRunning && ulyssesPactEnabled && !timerState.isRestMode) {
+                    accentDot
+                } else {
+                    progressColor
+                },
             )
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            // Editable Current Intention badge
+            Surface(
+                shape = RoundedCornerShape(100.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(100.dp))
+                    .clickable(onClick = onEditIntention)
+                    .testTag("current_intention_badge"),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        text = "Intention: $sessionIntention",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 220.dp),
+                    )
+                    Icon(
+                        imageVector = Icons.Outlined.Edit,
+                        contentDescription = "Edit current intention",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
 
             Spacer(modifier = Modifier.height(10.dp))
 
             Box(
-                modifier = Modifier.size(152.dp),
+                modifier = Modifier
+                    .size(156.dp)
+                    .pointerInput(timerState.isActive) {
+                        if (timerState.isActive) return@pointerInput
+                        val cx = size.width / 2f
+                        val cy = size.height / 2f
+                        val updateFromOffset: (Offset) -> Unit = { pos ->
+                            val angleRad = atan2((pos.y - cy).toDouble(), (pos.x - cx).toDouble())
+                            var deg = Math.toDegrees(angleRad) + 90.0
+                            if (deg < 0.0) deg += 360.0
+                            val rawMins = (deg / 360.0) * 180.0
+                            val snapped = ((rawMins / 5.0).roundToInt() * 5).coerceIn(5, 180)
+                            if (snapped != lastDialMinutes) {
+                                lastDialMinutes = snapped
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelectPreset(snapped, snapped !in setOf(25, 45, 90))
+                            }
+                        }
+                        detectDragGestures(
+                            onDragStart = { startOffset -> updateFromOffset(startOffset) },
+                            onDrag = { change, _ ->
+                                change.consume()
+                                updateFromOffset(change.position)
+                            },
+                        )
+                    }
+                    .testTag("focus_timer_dial"),
                 contentAlignment = Alignment.Center,
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
@@ -848,7 +969,11 @@ private fun FocusTimerHeroCard(
                     )
                     if (animatedProgress > 0.001f) {
                         drawArc(
-                            color = if (ulyssesPactEnabled && timerState.isRunning) accentDot else progressColor,
+                            color = if (ulyssesPactEnabled && timerState.isRunning && !timerState.isRestMode) {
+                                accentDot
+                            } else {
+                                progressColor
+                            },
                             startAngle = -90f,
                             sweepAngle = animatedProgress * 360f,
                             useCenter = false,
@@ -856,11 +981,16 @@ private fun FocusTimerHeroCard(
                             size = arcSize,
                             style = Stroke(width = strokePx, cap = StrokeCap.Round),
                         )
-                    } else {
+                    }
+                    if (!timerState.isActive) {
+                        val radius = (size.width - strokePx) / 2f
+                        val thetaRad = Math.toRadians((-90f + animatedProgress * 360f).toDouble())
+                        val thumbX = (size.width / 2f) + (radius * cos(thetaRad)).toFloat()
+                        val thumbY = (size.height / 2f) + (radius * sin(thetaRad)).toFloat()
                         drawCircle(
                             color = accentDot,
-                            radius = 4.dp.toPx(),
-                            center = Offset(size.width / 2f, inset),
+                            radius = 6.dp.toPx(),
+                            center = Offset(thumbX, thumbY),
                         )
                     }
                 }
@@ -874,10 +1004,11 @@ private fun FocusTimerHeroCard(
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = when {
+                            timerState.isRestMode -> "Rest your eyes"
                             timerState.isRunning && ulyssesPactEnabled -> "Boundary held"
                             timerState.isRunning -> "Stay anchored"
                             timerState.isPaused -> "Paused"
-                            else -> "Deep Focus"
+                            else -> "Drag dial · Deep Focus"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = AnchorTheme.extendedColors.mutedText,
@@ -1000,18 +1131,97 @@ private fun FocusTimerHeroCard(
                 }
             }
 
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Optional Auto-Start 5m Screen-Free Rest toggle in Focus settings
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = AnchorTheme.extendedColors.cardSubtle,
+                border = BorderStroke(1.dp, AnchorTheme.extendedColors.hairlineBorder),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.SelfImprovement,
+                            contentDescription = null,
+                            tint = if (autoStartScreenFreeRest) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                AnchorTheme.extendedColors.mutedText
+                            },
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column {
+                            Text(
+                                text = "Auto-Start 5m Screen-Free Rest",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "Automatically starts a 5m rest after 25m or 45m focus",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AnchorTheme.extendedColors.mutedText,
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = autoStartScreenFreeRest,
+                        onCheckedChange = onToggleAutoStartRest,
+                        enabled = !timerState.isActive,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                            checkedTrackColor = MaterialTheme.colorScheme.primary,
+                            uncheckedThumbColor = AnchorTheme.extendedColors.mutedText,
+                            uncheckedTrackColor = AnchorTheme.extendedColors.cardBackground,
+                        ),
+                        modifier = Modifier.testTag("auto_start_rest_switch"),
+                    )
+                }
+            }
+
             Spacer(modifier = Modifier.height(10.dp))
 
             FocusSoundscapeSelectorRow(
                 activeSoundscape = activeSoundscape,
+                soundscapeVolume = soundscapeVolume,
                 isProUnlocked = isProUnlocked,
                 onSelectSoundscape = onSelectSoundscape,
+                onSoundscapeVolumeChange = onSoundscapeVolumeChange,
             )
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Action Buttons (Start Anchor vs Running Pause + Emergency Break)
-            if (!timerState.isActive) {
+            // Action Buttons (Start Anchor vs Screen-Free Rest vs Running Pause + Emergency Break)
+            if (timerState.isRestMode) {
+                OutlinedButton(
+                    onClick = onSkipRest,
+                    shape = RoundedCornerShape(100.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("skip_rest_button"),
+                ) {
+                    Text(
+                        text = "End 5m Screen-Free Rest",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            } else if (!timerState.isActive) {
                 Surface(
                     shape = RoundedCornerShape(100.dp),
                     color = MaterialTheme.colorScheme.primary,
@@ -1034,7 +1244,7 @@ private fun FocusTimerHeroCard(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Start ${selectedPresetMinutes}m Anchor",
+                            text = "Start ${selectedPresetMinutes}m Focus Block",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onPrimary,
                         )
@@ -1121,7 +1331,7 @@ private fun FocusTimerHeroCard(
                     .fillMaxWidth()
                     .height(48.dp)
                     .clip(RoundedCornerShape(100.dp))
-                    .clickable(onClick = onOpenBreathPacer)
+                    .clickable(onClick = onOpenImpulseLog)
                     .testTag("open_trigger_log_button"),
             ) {
                 Row(
@@ -1149,8 +1359,10 @@ private fun FocusTimerHeroCard(
 @Composable
 private fun FocusSoundscapeSelectorRow(
     activeSoundscape: FocusSoundscapeOption,
+    soundscapeVolume: Float,
     isProUnlocked: Boolean,
     onSelectSoundscape: (FocusSoundscapeOption) -> Unit,
+    onSoundscapeVolumeChange: (Float) -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -1176,12 +1388,9 @@ private fun FocusSoundscapeSelectorRow(
                     color = MaterialTheme.colorScheme.onSurface,
                 )
             }
+            Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = if (activeSoundscape == FocusSoundscapeOption.OFF) {
-                    "Off-grid audio"
-                } else {
-                    "Playing ${activeSoundscape.displayName}"
-                },
+                text = activeSoundscape.liveBadgeLabel,
                 style = MaterialTheme.typography.labelSmall,
                 color = if (activeSoundscape != FocusSoundscapeOption.OFF) {
                     MaterialTheme.colorScheme.primary
@@ -1189,7 +1398,7 @@ private fun FocusSoundscapeSelectorRow(
                     AnchorTheme.extendedColors.mutedText
                 },
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                softWrap = false,
             )
         }
 
@@ -1198,9 +1407,8 @@ private fun FocusSoundscapeSelectorRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
                 .testTag("home_soundscape_selector_row"),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             FocusSoundscapeOption.entries.forEach { option ->
@@ -1208,44 +1416,51 @@ private fun FocusSoundscapeSelectorRow(
                 val locked = option.isPro && !isProUnlocked
                 Surface(
                     shape = RoundedCornerShape(100.dp),
-                    color = when {
-                        selected -> MaterialTheme.colorScheme.primaryContainer
-                        else -> AnchorTheme.extendedColors.cardSubtle
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        AnchorTheme.extendedColors.cardSubtle
                     },
                     border = BorderStroke(
                         width = if (selected) 1.5.dp else 1.dp,
-                        color = when {
-                            selected -> MaterialTheme.colorScheme.primary
-                            else -> AnchorTheme.extendedColors.hairlineBorder
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            AnchorTheme.extendedColors.hairlineBorder
                         },
                     ),
                     modifier = Modifier
+                        .weight(1f)
                         .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(100.dp))
                         .clickable { onSelectSoundscape(option) }
                         .testTag("soundscape_pill_${option.id}"),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalArrangement = Arrangement.Center,
                     ) {
                         if (locked) {
                             Icon(
                                 imageVector = Icons.Outlined.Lock,
                                 contentDescription = "Anchor Pro",
                                 tint = AnchorTheme.extendedColors.alertAccent,
-                                modifier = Modifier.size(13.dp),
+                                modifier = Modifier.size(12.dp),
                             )
+                            Spacer(modifier = Modifier.width(3.dp))
                         }
                         Text(
                             text = option.chipLabel,
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                             ),
-                            color = when {
-                                selected -> MaterialTheme.colorScheme.onPrimaryContainer
-                                else -> MaterialTheme.colorScheme.onSurface
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
                             },
                             maxLines = 1,
                             softWrap = false,
@@ -1253,6 +1468,41 @@ private fun FocusSoundscapeSelectorRow(
                     }
                 }
             }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.VolumeUp,
+                contentDescription = "Ambient soundscape volume",
+                tint = AnchorTheme.extendedColors.mutedText,
+                modifier = Modifier.size(16.dp),
+            )
+            Slider(
+                value = soundscapeVolume,
+                onValueChange = onSoundscapeVolumeChange,
+                valueRange = 0f..1f,
+                colors = SliderDefaults.colors(
+                    thumbColor = MaterialTheme.colorScheme.primary,
+                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                    inactiveTrackColor = AnchorTheme.extendedColors.hairlineBorder,
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("soundscape_volume_slider"),
+            )
+            Text(
+                text = "${(soundscapeVolume * 100).roundToInt()}%",
+                style = TabularCaptionStyle,
+                color = AnchorTheme.extendedColors.mutedText,
+                maxLines = 1,
+                softWrap = false,
+            )
         }
     }
 }
@@ -1366,34 +1616,40 @@ private fun UlyssesFrictionSegmentedSelector(
 private fun ProgressMetricsRow(
     streakDays: Int,
     clarityXp: Int,
+    budgetMinutes: Int,
+    usedMinutes: Int,
+    remainingMinutes: Int,
     shieldsRemaining: Int,
     shieldsTotal: Int,
     onClickShields: () -> Unit,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         MetricTile(
-            label = stringResource(R.string.anchor_focus_streak),
+            label = "Streak",
             value = "${streakDays}d",
+            detail = "$clarityXp XP",
             icon = Icons.Outlined.Spa,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(0.95f),
         )
         MetricTile(
-            label = stringResource(R.string.anchor_clarity_xp),
-            value = clarityXp.toString(),
-            icon = Icons.Outlined.Psychology,
-            modifier = Modifier.weight(1f),
+            label = "Budget",
+            value = "${formatBudgetDuration(remainingMinutes)} left",
+            detail = "${formatBudgetDuration(usedMinutes)} used of ${formatBudgetDuration(budgetMinutes)}",
+            icon = Icons.Outlined.HourglassTop,
+            modifier = Modifier.weight(1.35f),
         )
         MetricTile(
-            label = stringResource(R.string.anchor_streak_shields),
+            label = "Shields",
             value = "$shieldsRemaining/$shieldsTotal",
+            detail = "Weekly",
             icon = Icons.Outlined.Shield,
             onClick = onClickShields,
             highlightBorder = true,
             modifier = Modifier
-                .weight(1f)
+                .weight(0.85f)
                 .testTag("weekly_shields_card"),
         )
     }
@@ -1403,6 +1659,7 @@ private fun ProgressMetricsRow(
 private fun MetricTile(
     label: String,
     value: String,
+    detail: String,
     icon: ImageVector,
     modifier: Modifier = Modifier,
     highlightBorder: Boolean = false,
@@ -1423,27 +1680,40 @@ private fun MetricTile(
         } else {
             AnchorTheme.extendedColors.hairlineBorder
         },
-        contentPadding = PaddingValues(14.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(18.dp),
-        )
-        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                color = AnchorTheme.extendedColors.mutedText,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = value,
             style = TabularMetricStyle,
             color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            softWrap = false,
         )
         Spacer(modifier = Modifier.height(2.dp))
         Text(
-            text = label,
+            text = detail,
             style = MaterialTheme.typography.bodySmall,
             color = AnchorTheme.extendedColors.mutedText,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            maxLines = 2,
         )
     }
 }
@@ -1544,7 +1814,7 @@ private fun DailyBudgetCard(
 private fun ImpulseGatewaysCard(
     gateways: List<ImpulseGatewayItem>,
     isProUnlocked: Boolean,
-    onTestPause: (ImpulseGatewayItem) -> Unit,
+    onEditGateway: (ImpulseGatewayItem) -> Unit,
     onRemoveGateway: (String) -> Unit,
     onAddClick: () -> Unit,
 ) {
@@ -1561,6 +1831,9 @@ private fun ImpulseGatewaysCard(
                 text = stringResource(R.string.anchor_gateways_title),
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp),
             )
             Surface(
                 shape = RoundedCornerShape(100.dp),
@@ -1582,6 +1855,8 @@ private fun ImpulseGatewaysCard(
                     } else {
                         MaterialTheme.colorScheme.onPrimaryContainer
                     },
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                 )
             }
@@ -1595,7 +1870,7 @@ private fun ImpulseGatewaysCard(
             }
             GatewayItemCard(
                 gateway = gateway,
-                onTestPause = { onTestPause(gateway) },
+                onEditLimit = { onEditGateway(gateway) },
                 onRemove = { onRemoveGateway(gateway.id) },
             )
         }
@@ -1637,7 +1912,7 @@ private fun ImpulseGatewaysCard(
 @Composable
 private fun GatewayItemCard(
     gateway: ImpulseGatewayItem,
-    onTestPause: () -> Unit,
+    onEditLimit: () -> Unit,
     onRemove: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -1715,12 +1990,9 @@ private fun GatewayItemCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        val capText = if (gateway.dailyMinutesLimit > 0) " · ${gateway.dailyMinutesLimit}m cap" else ""
                         Text(
-                            text = if (gateway.isLimitReached) {
-                                "${gateway.opensUsed}/${gateway.opensLimit} opens · cap"
-                            } else {
-                                "${gateway.opensUsed}/${gateway.opensLimit} opens today"
-                            },
+                            text = "${gateway.opensUsed}/${gateway.opensLimit} opens$capText",
                             style = TabularCaptionStyle,
                             color = if (ratio >= 0.8f) {
                                 AnchorTheme.extendedColors.alertAccent
@@ -1761,37 +2033,28 @@ private fun GatewayItemCard(
                             }
                         }
                     }
+                    if (gateway.pauseSeconds != 6 || gateway.scheduleScope != GatewayScheduleScope.ALL_DAY) {
+                        Text(
+                            text = "${gateway.pauseSeconds}s pause · ${gateway.scheduleScope.label}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AnchorTheme.extendedColors.mutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Surface(
-                        shape = RoundedCornerShape(100.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(100.dp))
-                            .clickable(onClick = onTestPause)
-                            .testTag("test_pause_${gateway.id}"),
+                    IconButton(
+                        onClick = onEditLimit,
+                        modifier = Modifier.testTag("edit_gateway_${gateway.id}"),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Air,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "Test Pause",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Outlined.Settings,
+                            contentDescription = "Edit ${gateway.appName} limit",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
                     }
                     IconButton(onClick = onRemove) {
                         Icon(
@@ -1829,204 +2092,6 @@ private fun GatewayItemCard(
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun FocusGuardCard(
-    hasNotificationPermission: Boolean,
-    onEnableNotifications: () -> Unit,
-    onSendTestCheckIn: () -> Unit,
-    onPreviewUlysses: () -> Unit,
-    onPreviewBreathPacer: () -> Unit,
-    onPreviewLimitReached: () -> Unit,
-) {
-    AnchorCard {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "Focus Guard & Check-Ins",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 8.dp),
-            )
-            Surface(
-                shape = RoundedCornerShape(100.dp),
-                color = if (hasNotificationPermission) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    AnchorTheme.extendedColors.alertContainer
-                },
-                modifier = if (hasNotificationPermission) {
-                    Modifier.testTag("focus_guard_alerts_badge")
-                } else {
-                    Modifier
-                        .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(100.dp))
-                        .clickable(onClick = onEnableNotifications)
-                        .testTag("focus_guard_alerts_badge")
-                },
-            ) {
-                Text(
-                    text = if (hasNotificationPermission) "Alerts Ready" else "Enable Alerts",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (hasNotificationPermission) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        AnchorTheme.extendedColors.onAlertContainer
-                    },
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = "Real-time app interception runs automatically once Blocker Permissions are enabled. Preview any overlay below or test the gentle 45-minute scrolling check-in.",
-            style = MaterialTheme.typography.bodySmall,
-            color = AnchorTheme.extendedColors.mutedText,
-        )
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            GuardOverlayPreviewChip(
-                label = "Ulysses",
-                icon = Icons.Outlined.Lock,
-                onClick = onPreviewUlysses,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("preview_rule_a_button"),
-            )
-            GuardOverlayPreviewChip(
-                label = "Breath",
-                icon = Icons.Outlined.Air,
-                onClick = onPreviewBreathPacer,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("preview_rule_b_button"),
-            )
-            GuardOverlayPreviewChip(
-                label = "Cool-Off",
-                icon = Icons.Outlined.HourglassTop,
-                onClick = onPreviewLimitReached,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("preview_rule_c_button"),
-            )
-        }
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            if (!hasNotificationPermission) {
-                Surface(
-                    shape = RoundedCornerShape(100.dp),
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(100.dp))
-                        .clickable(onClick = onEnableNotifications)
-                        .testTag("enable_notifications_button"),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                        modifier = Modifier.padding(horizontal = 12.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.NotificationsActive,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Enable Alerts",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-
-            OutlinedButton(
-                onClick = onSendTestCheckIn,
-                shape = RoundedCornerShape(100.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 48.dp)
-                    .testTag("test_45m_checkin_button"),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.NotificationsActive,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "Test 45m Check-In",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun GuardOverlayPreviewChip(
-    label: String,
-    icon: ImageVector,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = AnchorTheme.extendedColors.cardSubtle,
-        border = BorderStroke(1.dp, AnchorTheme.extendedColors.hairlineBorder),
-        modifier = modifier
-            .heightIn(min = 52.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick),
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-            )
         }
     }
 }

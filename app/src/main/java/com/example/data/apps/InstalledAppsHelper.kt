@@ -2,6 +2,7 @@ package com.example.data.apps
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.drawable.Drawable
@@ -12,10 +13,17 @@ import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+enum class GatewayQuickPreset(val label: String) {
+    SOCIAL_MEDIA("Social Media"),
+    SHORT_VIDEO("Short Video"),
+    GAMES("Games"),
+}
+
 data class LaunchableAppInfo(
     val packageName: String,
     val appLabel: String,
     val icon: ImageBitmap?,
+    val isGame: Boolean = false,
 )
 
 object InstalledAppsHelper {
@@ -25,6 +33,40 @@ object InstalledAppsHelper {
         LaunchableAppInfo("com.instagram.android", "Instagram", null),
         LaunchableAppInfo("com.zhiliaoapp.musically", "TikTok", null),
     )
+
+    private val socialMediaTokens = listOf(
+        "instagram", "facebook", "katana", "orca", "twitter", "com.x.android",
+        "reddit", "snapchat", "threads", "barcelona", "discord", "pinterest",
+        "tumblr", "bsky", "mastodon", "linkedin", "whatsapp", "telegram",
+    )
+
+    private val shortVideoTokens = listOf(
+        "youtube", "musically", "tiktok", "trill", "twitch", "netflix",
+        "vimeo", "bilibili", "snackvideo", "likee", "reels", "shorts",
+    )
+
+    private val gameTokens = listOf(
+        "game", "playgames", "roblox", "supercell", "clash", "brawlstars",
+        "minecraft", "pubg", "genshin", "candycrush", "king.", "mojang",
+        "niantic", "pokemon", "chess", "solitaire", "sudoku", "zynga",
+        "ea.gp", "gameloft", "rovio", "miniclip", "fortnite",
+    )
+
+    fun matchesPreset(app: LaunchableAppInfo, preset: GatewayQuickPreset): Boolean {
+        val pkg = app.packageName.lowercase()
+        val label = app.appLabel.lowercase()
+        return when (preset) {
+            GatewayQuickPreset.SOCIAL_MEDIA -> socialMediaTokens.any { token ->
+                pkg.contains(token) || label.contains(token)
+            }
+            GatewayQuickPreset.SHORT_VIDEO -> shortVideoTokens.any { token ->
+                pkg.contains(token) || label.contains(token)
+            }
+            GatewayQuickPreset.GAMES -> app.isGame || gameTokens.any { token ->
+                pkg.contains(token) || label.contains(token)
+            }
+        }
+    }
 
     fun loadAppIconBitmap(
         context: Context,
@@ -94,6 +136,8 @@ object InstalledAppsHelper {
                 if (pkg == selfPkg) continue
                 if (installedMap.containsKey(pkg)) continue
                 val label = ri.loadLabel(pm)?.toString()?.takeIf { it.isNotBlank() } ?: continue
+                val appInfo = ri.activityInfo?.applicationInfo
+                val isGameApp = isApplicationGame(appInfo)
                 val icon = runCatching {
                     val drawable = runCatching { pm.getApplicationIcon(pkg) }
                         .getOrElse { ri.loadIcon(pm) }
@@ -103,6 +147,7 @@ object InstalledAppsHelper {
                     packageName = pkg,
                     appLabel = label,
                     icon = icon,
+                    isGame = isGameApp,
                 )
             }
 
@@ -128,6 +173,18 @@ object InstalledAppsHelper {
                 def.copy(icon = loadAppIconBitmap(context, def.packageName, def.appLabel))
             }
         }
+    }
+
+    private fun isApplicationGame(appInfo: ApplicationInfo?): Boolean {
+        if (appInfo == null) return false
+        @Suppress("DEPRECATION")
+        val legacyFlag = (appInfo.flags and ApplicationInfo.FLAG_IS_GAME) != 0
+        val categoryGame = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            appInfo.category == ApplicationInfo.CATEGORY_GAME
+        } else {
+            false
+        }
+        return legacyFlag || categoryGame
     }
 
     private fun drawableToImageBitmap(drawable: Drawable): ImageBitmap {

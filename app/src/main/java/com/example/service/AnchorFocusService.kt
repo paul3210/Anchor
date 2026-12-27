@@ -19,6 +19,7 @@ import com.example.data.local.AnchorPrefsRepository
 import com.example.data.local.UlyssesFrictionLevel
 import com.example.notifications.DoomscrollNotifier
 import com.example.ui.model.formatTimerMmSs
+import com.example.widget.AnchorWidgetProvider
 
 /**
  * Android 16-ready specialUse foreground service keeping Anchor alive during
@@ -32,6 +33,8 @@ class AnchorFocusService : Service() {
     private var rhythmTitle: String = "Attention Rhythm"
     private var isForegroundStarted = false
 
+    private var tickCount = 0
+
     private val tickRunnable = object : Runnable {
         override fun run() {
             prefsRepository.reloadFromPrefs()
@@ -44,11 +47,18 @@ class AnchorFocusService : Service() {
             if (!shouldStayAlive) {
                 stopForegroundSafely()
                 DoomscrollNotifier.cancelLiveSessionNotification(applicationContext)
+                AnchorWidgetProvider.refreshAllWidgets(applicationContext)
+                AnchorQuickTileService.requestTileSync(applicationContext)
                 stopSelf()
                 return
             }
 
             updateNotification()
+            tickCount += 1
+            if (tickCount % 15 == 0) {
+                AnchorWidgetProvider.refreshAllWidgets(applicationContext)
+                AnchorQuickTileService.requestTileSync(applicationContext)
+            }
             val nextDelay = if (activeMode == MODE_ULYSSES) 1_000L else 30_000L
             mainHandler.postDelayed(this, nextDelay)
         }
@@ -61,7 +71,7 @@ class AnchorFocusService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val action = intent?.action ?: ACTION_START_ULYSSES
+        val action = intent?.action
         if (action == ACTION_STOP) {
             mainHandler.removeCallbacks(tickRunnable)
             stopForegroundSafely()
@@ -71,8 +81,33 @@ class AnchorFocusService : Service() {
         }
 
         prefsRepository.reloadFromPrefs()
-        activeMode = if (action == ACTION_START_RHYTHM) MODE_RHYTHM else MODE_ULYSSES
-        rhythmTitle = intent?.getStringExtra(EXTRA_RHYTHM_TITLE).orEmpty().ifBlank { "Attention Rhythm" }
+        when (action) {
+            ACTION_START_RHYTHM -> {
+                activeMode = MODE_RHYTHM
+                rhythmTitle = intent.getStringExtra(EXTRA_RHYTHM_TITLE).orEmpty().ifBlank { "Attention Rhythm" }
+            }
+            ACTION_START_ULYSSES -> {
+                activeMode = MODE_ULYSSES
+            }
+            else -> {
+                // Sticky restart after process death / swipe from recents
+                when {
+                    prefsRepository.isFocusTimerRunningNow() -> {
+                        activeMode = MODE_ULYSSES
+                    }
+                    hasAnyActiveEnabledRhythm() -> {
+                        activeMode = MODE_RHYTHM
+                        rhythmTitle = prefsRepository.findAnyActiveRhythmNow()?.title ?: "Attention Rhythm"
+                    }
+                    else -> {
+                        stopForegroundSafely()
+                        DoomscrollNotifier.cancelLiveSessionNotification(applicationContext)
+                        stopSelf()
+                        return START_NOT_STICKY
+                    }
+                }
+            }
+        }
 
         val notification = buildNotification()
         val started = runCatching {
@@ -95,15 +130,20 @@ class AnchorFocusService : Service() {
         }
 
         mainHandler.removeCallbacks(tickRunnable)
+        tickCount = 0
+        AnchorWidgetProvider.refreshAllWidgets(applicationContext)
+        AnchorQuickTileService.requestTileSync(applicationContext)
         val firstDelay = if (activeMode == MODE_ULYSSES) 1_000L else 30_000L
         mainHandler.postDelayed(tickRunnable, firstDelay)
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(tickRunnable)
         stopForegroundSafely()
         DoomscrollNotifier.cancelLiveSessionNotification(applicationContext)
+        AnchorWidgetProvider.refreshAllWidgets(applicationContext)
+        AnchorQuickTileService.requestTileSync(applicationContext)
         super.onDestroy()
     }
 

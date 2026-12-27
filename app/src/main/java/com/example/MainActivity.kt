@@ -23,8 +23,12 @@ import com.example.audio.FocusSoundscapeEngine
 import com.example.data.local.ThemeMode
 import com.example.data.local.UlyssesFrictionLevel
 import com.example.di.AnchorAppContainer
+import com.example.notifications.AnchorAlarmReceiver
+import com.example.notifications.AnchorAutomationScheduler
 import com.example.notifications.DoomscrollNotifier
 import com.example.service.AnchorFocusService
+import com.example.service.AnchorQuickTileService
+import com.example.service.BlockerPermissionHelper
 import com.example.ui.AnchorViewModel
 import com.example.ui.components.AnchorEmblem
 import com.example.ui.navigation.AnchorMainScaffold
@@ -32,6 +36,7 @@ import com.example.ui.onboarding.OnboardingFlow
 import com.example.ui.overlays.InterceptionOverlayHost
 import com.example.ui.overlays.navigateToAndroidHome
 import com.example.ui.theme.AnchorAppTheme
+import com.example.widget.AnchorWidgetProvider
 
 class MainActivity : ComponentActivity() {
     private lateinit var appContainer: AnchorAppContainer
@@ -43,6 +48,8 @@ class MainActivity : ComponentActivity() {
         DoomscrollNotifier.ensureChannels(applicationContext)
         appContainer = AnchorAppContainer(applicationContext)
         appContainer.billingManager.startConnection()
+        AnchorAutomationScheduler.syncSchedules(applicationContext)
+        AnchorWidgetProvider.refreshAllWidgets(applicationContext)
 
         setContent {
             val viewModel: AnchorViewModel = viewModel(
@@ -59,20 +66,26 @@ class MainActivity : ComponentActivity() {
                         onStopFocusService = {
                             AnchorFocusService.stop(applicationContext)
                         },
-                        onSessionCompletedNotification = { durationMinutes, wasUlyssesPact ->
+                        onSessionCompletedNotification = { durationMinutes, wasUlyssesPact, xpAwarded ->
                             DoomscrollNotifier.sendSessionCompleteAlert(
                                 context = applicationContext,
                                 durationMinutes = durationMinutes,
-                                xpAwarded = 25,
+                                xpAwarded = xpAwarded,
                                 wasUlyssesPact = wasUlyssesPact,
                             )
+                        },
+                        onSystemSurfacesSync = {
+                            AnchorWidgetProvider.refreshAllWidgets(applicationContext)
+                            AnchorQuickTileService.requestTileSync(applicationContext)
+                        },
+                        onAutomationSchedulesChanged = {
+                            AnchorAutomationScheduler.syncSchedules(applicationContext)
                         },
                     )
                 },
             )
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
             val activeOverlay by viewModel.activeOverlay.collectAsStateWithLifecycle()
-            val isAuthBusy by viewModel.isAuthBusy.collectAsStateWithLifecycle()
 
             val systemDark = isSystemInDarkTheme()
             val isDarkTheme = when (uiState.preferences.themeMode) {
@@ -111,6 +124,7 @@ class MainActivity : ComponentActivity() {
                             OnboardingFlow(
                                 initialBudgetMinutes = uiState.preferences.dailyAttentionBudgetMinutes,
                                 initialTrigger = uiState.preferences.primaryTrigger,
+                                onAccessibilityDisclosureAccepted = viewModel::recordAccessibilityDisclosureAccepted,
                                 onComplete = viewModel::completeOnboarding,
                             )
                         }
@@ -122,19 +136,40 @@ class MainActivity : ComponentActivity() {
                                     isDarkTheme = isDarkTheme,
                                     onToggleTheme = { viewModel.toggleThemeMode(isDarkTheme) },
                                     onSelectPreset = viewModel::selectTimerPreset,
+                                    onSetSessionIntention = viewModel::setSessionIntention,
                                     onToggleUlyssesPact = viewModel::setUlyssesPactEnabled,
                                     onSelectUlyssesFrictionLevel = viewModel::setUlyssesFrictionLevel,
                                     onStartOrResumeTimer = viewModel::startOrResumeTimer,
                                     onStartRoomFocusSession = viewModel::startFocusSessionForDuration,
                                     onPauseTimer = viewModel::pauseTimer,
+                                    onSkipRestTimer = viewModel::skipRestTimer,
                                     onEmergencyBreak = viewModel::emergencyBreakTimer,
+                                    onSetSoundscapeVolume = viewModel::setSoundscapeVolume,
+                                    onToggleAutoStartRest = viewModel::setAutoStartScreenFreeRest,
+                                    onToggleSundayDigest = viewModel::setSundayDigestEnabled,
+                                    onPreviewSundayDigest = {
+                                        val sent = AnchorAlarmReceiver.sendDigestNow(
+                                            context = applicationContext,
+                                            repo = appContainer.prefsRepository,
+                                        )
+                                        if (sent) {
+                                            viewModel.showBanner("Sent sample Weekly Sunday Reflection Digest")
+                                        } else {
+                                            viewModel.showBanner("Enable Focus Alerts & Reminders to preview the Sunday Digest")
+                                            BlockerPermissionHelper.openNotificationSettings(this@MainActivity)
+                                        }
+                                    },
                                     onResistImpulse = viewModel::resistImpulse,
-                                    onEnterMindfully = viewModel::enterMindfullyFiveMinPass,
-                                    onAddGateway = viewModel::addImpulseGateway,
+                                    onAddGatewaysBatch = viewModel::addImpulseGatewaysBatch,
+                                    onUpdateGatewaySettings = viewModel::updateGatewaySettings,
                                     onRemoveGateway = viewModel::removeImpulseGateway,
                                     onSetProUnlocked = viewModel::setProUnlocked,
                                     onRestoreStreakShield = viewModel::restoreStreakShield,
                                     onToggleRhythm = viewModel::toggleRhythmEnabled,
+                                    onUpdateRhythmDays = viewModel::updateRhythmDays,
+                                    onSnoozeRhythm30m = viewModel::snoozeRhythm30m,
+                                    onResumeRhythmSnooze = viewModel::resumeRhythmSnooze,
+                                    onTogglePreRhythmWarning = viewModel::setPreRhythmWarningEnabled,
                                     onSaveRhythm = viewModel::saveRhythm,
                                     onDeleteRhythm = viewModel::deleteRhythm,
                                     onAddBlueprint = viewModel::addBlueprint,
@@ -142,11 +177,13 @@ class MainActivity : ComponentActivity() {
                                     onOpenOverlay = viewModel::showOverlay,
                                     onShowBanner = viewModel::showBanner,
                                     onResumeSync = viewModel::syncFromSystemState,
-                                    isAuthBusy = isAuthBusy,
                                     onSaveDisplayName = viewModel::updateDisplayName,
-                                    onContinueWithGoogle = viewModel::linkWithGoogle,
-                                    onSignOut = viewModel::signOutGoogleAccount,
+                                    onExportBackupJson = viewModel::exportBackupJson,
+                                    onImportBackupJson = viewModel::importBackupJson,
                                     onPartnerInviteSent = viewModel::recordPartnerInviteSent,
+                                    onPairPartnerCode = viewModel::pairAccountabilityPartner,
+                                    onUnpairPartner = viewModel::unpairAccountabilityPartner,
+                                    onAwardRoomCompletionXp = viewModel::awardRoomCompletionXp,
                                     onAccessibilityDisclosureAccepted = viewModel::recordAccessibilityDisclosureAccepted,
                                     soundscapeEngine = appContainer.soundscapeEngine,
                                     onDismissBanner = viewModel::dismissBanner,
@@ -192,7 +229,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        FocusSoundscapeEngine.stop()
+        FocusSoundscapeEngine.stopImmediate()
         if (::appContainer.isInitialized) {
             appContainer.soundscapeEngine.stop()
             appContainer.billingManager.endConnection()

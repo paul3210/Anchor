@@ -301,10 +301,69 @@ fun BreathPacerSheetContent(
             }
         }
 
-        Spacer(modifier = Modifier.height(22.dp))
+        Spacer(modifier = Modifier.height(18.dp))
+
+        if (isBreathComplete) {
+            val quickIntentions = remember {
+                listOf("Reply to Message", "Specific Search", "Just Browsing")
+            }
+            val appLabel = gatewayContext?.appName ?: "this app"
+            Text(
+                text = "What are you opening $appLabel for?",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                quickIntentions.forEach { option ->
+                    val selected = intentionText.trim().equals(option, ignoreCase = true)
+                    Surface(
+                        shape = RoundedCornerShape(100.dp),
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            AnchorTheme.extendedColors.cardSubtle
+                        },
+                        border = BorderStroke(
+                            width = if (selected) 1.5.dp else 1.dp,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                AnchorTheme.extendedColors.hairlineBorder
+                            },
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(100.dp))
+                            .clickable { intentionText = option },
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        ) {
+                            Text(
+                                text = option,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+        }
 
         AnchorPrimaryButton(
-            text = "Step Back (Resist Impulse) · +15 XP",
+            text = "Step Back (+10 XP)",
             onClick = { onStepBack(selectedTrigger) },
             testTag = "resist_impulse_button",
         )

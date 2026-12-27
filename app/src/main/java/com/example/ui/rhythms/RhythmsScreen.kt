@@ -30,18 +30,27 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.PauseCircle
+import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Spa
 import androidx.compose.material.icons.outlined.WbSunny
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -67,7 +76,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
-import com.example.data.local.AnchorInteractiveState
 import com.example.data.local.AttentionRhythmItem
 import com.example.data.local.PsychologyBlueprint
 import com.example.ui.components.AnchorCard
@@ -81,7 +89,13 @@ fun RhythmsScreen(
     rhythms: List<AttentionRhythmItem>,
     rhythmIntegrityPercent: Int,
     isProUnlocked: Boolean,
+    preRhythmWarningEnabled: Boolean,
+    weeklyShieldsRemaining: Int,
     onToggleRhythm: (rhythmId: String, enabled: Boolean) -> Boolean,
+    onUpdateRhythmDays: (rhythmId: String, daysActive: Set<Int>) -> Unit,
+    onSnoozeRhythm30m: (rhythmId: String, useShield: Boolean, reflectionNote: String) -> Boolean,
+    onResumeRhythmSnooze: (rhythmId: String) -> Unit,
+    onTogglePreRhythmWarning: (Boolean) -> Unit,
     onSaveRhythm: (AttentionRhythmItem) -> Boolean,
     onDeleteRhythm: (rhythmId: String) -> Unit,
     onAddBlueprint: (PsychologyBlueprint) -> Boolean,
@@ -90,10 +104,10 @@ fun RhythmsScreen(
 ) {
     var showBuilderSheet by remember { mutableStateOf(false) }
     var editingRhythm by remember { mutableStateOf<AttentionRhythmItem?>(null) }
+    var snoozingRhythm by remember { mutableStateOf<AttentionRhythmItem?>(null) }
     var showPaywallSheet by remember { mutableStateOf(false) }
 
     val activeCount = rhythms.count { it.isEnabled }
-    val atFreeLimit = !isProUnlocked && activeCount >= AnchorInteractiveState.FREE_ACTIVE_RHYTHM_LIMIT
 
     val previewPainter = if (LocalInspectionMode.current) {
         painterResource(R.drawable.img_calm_rhythms_1798311630605)
@@ -168,6 +182,60 @@ fun RhythmsScreen(
                 }
             }
 
+            // Pre-Rhythm 5-Minute Warning Toggle Card
+            item {
+                AnchorCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.NotificationsActive,
+                                contentDescription = null,
+                                tint = if (preRhythmWarningEnabled) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    AnchorTheme.extendedColors.mutedText
+                                },
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = "5-Minute Pre-Rhythm Warning",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = "Gentle heads-up notification 5 minutes before a schedule starts",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AnchorTheme.extendedColors.mutedText,
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = preRhythmWarningEnabled,
+                            onCheckedChange = onTogglePreRhythmWarning,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                uncheckedThumbColor = AnchorTheme.extendedColors.mutedText,
+                                uncheckedTrackColor = AnchorTheme.extendedColors.cardSubtle,
+                                uncheckedBorderColor = AnchorTheme.extendedColors.hairlineBorder,
+                            ),
+                            modifier = Modifier.testTag("pre_rhythm_warning_switch"),
+                        )
+                    }
+                }
+            }
+
             // Section header: Active Boundary Schedules
             item {
                 Spacer(modifier = Modifier.height(4.dp))
@@ -183,24 +251,18 @@ fun RhythmsScreen(
                     )
                     Surface(
                         shape = RoundedCornerShape(100.dp),
-                        color = if (atFreeLimit) {
-                            AnchorTheme.extendedColors.alertContainer
-                        } else {
-                            MaterialTheme.colorScheme.primaryContainer
-                        },
+                        color = MaterialTheme.colorScheme.primaryContainer,
                     ) {
                         Text(
                             text = if (isProUnlocked) {
                                 "$activeCount active · Pro"
                             } else {
-                                "$activeCount/1 free active"
+                                "$activeCount active"
                             },
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (atFreeLimit) {
-                                AnchorTheme.extendedColors.onAlertContainer
-                            } else {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            },
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                         )
                     }
@@ -226,33 +288,35 @@ fun RhythmsScreen(
                             showBuilderSheet = true
                         },
                         onToggle = { enabled ->
-                            val allowed = onToggleRhythm(rhythm.id, enabled)
-                            if (!allowed) showPaywallSheet = true
+                            onToggleRhythm(rhythm.id, enabled)
+                        },
+                        onToggleDay = { dayIndex ->
+                            val nextDays = if (dayIndex in rhythm.daysActive) {
+                                rhythm.daysActive - dayIndex
+                            } else {
+                                rhythm.daysActive + dayIndex
+                            }
+                            onUpdateRhythmDays(rhythm.id, nextDays)
+                        },
+                        onRequestSnooze30m = {
+                            snoozingRhythm = rhythm
+                        },
+                        onResumeSnooze = {
+                            onResumeRhythmSnooze(rhythm.id)
                         },
                     )
                 }
             }
 
-            // Full-width outlined "+ Create Custom Attention Rhythm"
+            // Full-width outlined "+ Create Custom Rhythm"
             item {
                 OutlinedButton(
                     onClick = {
-                        if (atFreeLimit) {
-                            showPaywallSheet = true
-                        } else {
-                            editingRhythm = null
-                            showBuilderSheet = true
-                        }
+                        editingRhythm = null
+                        showBuilderSheet = true
                     },
                     shape = RoundedCornerShape(100.dp),
-                    border = BorderStroke(
-                        1.dp,
-                        if (atFreeLimit) {
-                            AnchorTheme.extendedColors.alertAccent.copy(alpha = 0.7f)
-                        } else {
-                            MaterialTheme.colorScheme.primary
-                        },
-                    ),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp)
@@ -261,26 +325,14 @@ fun RhythmsScreen(
                     Icon(
                         imageVector = Icons.Outlined.Add,
                         contentDescription = null,
-                        tint = if (atFreeLimit) {
-                            AnchorTheme.extendedColors.alertAccent
-                        } else {
-                            MaterialTheme.colorScheme.primary
-                        },
+                        tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = if (atFreeLimit) {
-                            "Create Custom Rhythm (Pro)"
-                        } else {
-                            "Create Custom Rhythm"
-                        },
+                        text = "Create Custom Rhythm",
                         style = MaterialTheme.typography.labelLarge,
-                        color = if (atFreeLimit) {
-                            AnchorTheme.extendedColors.alertAccent
-                        } else {
-                            MaterialTheme.colorScheme.primary
-                        },
+                        color = MaterialTheme.colorScheme.primary,
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
@@ -365,6 +417,22 @@ fun RhythmsScreen(
             )
         }
     }
+
+    snoozingRhythm?.let { target ->
+        SnoozeRhythmDialog(
+            rhythm = target,
+            weeklyShieldsRemaining = weeklyShieldsRemaining,
+            onDismiss = { snoozingRhythm = null },
+            onConfirmShieldSnooze = {
+                val ok = onSnoozeRhythm30m(target.id, true, "")
+                if (ok) snoozingRhythm = null
+            },
+            onConfirmReflectionSnooze = { note ->
+                val ok = onSnoozeRhythm30m(target.id, false, note)
+                if (ok) snoozingRhythm = null
+            },
+        )
+    }
 }
 
 @Composable
@@ -399,13 +467,18 @@ private fun RhythmScheduleCard(
     rhythm: AttentionRhythmItem,
     onClickCard: () -> Unit,
     onToggle: (Boolean) -> Unit,
+    onToggleDay: (Int) -> Unit,
+    onRequestSnooze30m: () -> Unit,
+    onResumeSnooze: () -> Unit,
 ) {
     val icon = rhythmIconFor(rhythm.iconKey)
-    val iconTint = if (rhythm.isEnabled) {
+    val isSnoozed = rhythm.isSnoozedNow()
+    val iconTint = if (rhythm.isEnabled && !isSnoozed) {
         MaterialTheme.colorScheme.primary
     } else {
         AnchorTheme.extendedColors.mutedText
     }
+    val dayLetters = remember { listOf("M", "T", "W", "T", "F", "S", "S") }
 
     AnchorCard(
         modifier = Modifier
@@ -423,7 +496,7 @@ private fun RhythmScheduleCard(
                     .size(44.dp)
                     .clip(CircleShape)
                     .background(
-                        if (rhythm.isEnabled) {
+                        if (rhythm.isEnabled && !isSnoozed) {
                             MaterialTheme.colorScheme.primaryContainer
                         } else {
                             AnchorTheme.extendedColors.cardSubtle
@@ -481,7 +554,68 @@ private fun RhythmScheduleCard(
             )
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Interactive M T W T F S S recurrence pills
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("rhythm_days_row_${rhythm.id}"),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            dayLetters.forEachIndexed { dayIndex, letter ->
+                val active = dayIndex in rhythm.daysActive
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onToggleDay(dayIndex) }
+                        .testTag("rhythm_day_${rhythm.id}_$dayIndex"),
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (active) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    AnchorTheme.extendedColors.cardSubtle
+                                },
+                            )
+                            .border(
+                                BorderStroke(
+                                    1.dp,
+                                    if (active) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        AnchorTheme.extendedColors.hairlineBorder
+                                    },
+                                ),
+                                CircleShape,
+                            ),
+                    ) {
+                        Text(
+                            text = letter,
+                            style = TabularCaptionStyle.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (active) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                AnchorTheme.extendedColors.mutedText
+                            },
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
 
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -501,7 +635,197 @@ private fun RhythmScheduleCard(
                 isAccent = false,
             )
         }
+
+        if (rhythm.isEnabled) {
+            Spacer(modifier = Modifier.height(10.dp))
+            HorizontalDivider(color = AnchorTheme.extendedColors.hairlineBorder)
+            Spacer(modifier = Modifier.height(8.dp))
+            if (isSnoozed) {
+                val minsLeft = rhythm.remainingSnoozeMinutes()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RhythmTagPill(
+                        text = "Paused today · ${minsLeft}m left",
+                        isAccent = true,
+                    )
+                    OutlinedButton(
+                        onClick = onResumeSnooze,
+                        shape = RoundedCornerShape(100.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("rhythm_resume_snooze_${rhythm.id}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.PlayCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Resume Now",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            } else {
+                OutlinedButton(
+                    onClick = onRequestSnooze30m,
+                    shape = RoundedCornerShape(100.dp),
+                    border = BorderStroke(1.dp, AnchorTheme.extendedColors.alertAccent.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("rhythm_snooze_30m_${rhythm.id}"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.PauseCircle,
+                        contentDescription = null,
+                        tint = AnchorTheme.extendedColors.alertAccent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Pause 30m Today",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = AnchorTheme.extendedColors.alertAccent,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
     }
+}
+
+@Composable
+private fun SnoozeRhythmDialog(
+    rhythm: AttentionRhythmItem,
+    weeklyShieldsRemaining: Int,
+    onDismiss: () -> Unit,
+    onConfirmShieldSnooze: () -> Unit,
+    onConfirmReflectionSnooze: (String) -> Unit,
+) {
+    var reflectionNote by remember(rhythm.id) { mutableStateOf("") }
+    val reflectionReady = reflectionNote.trim().length >= 12
+    val hasShield = weeklyShieldsRemaining > 0
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.background,
+        shape = RoundedCornerShape(24.dp),
+        title = {
+            Text(
+                text = "Pause ${rhythm.title} (30m)",
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Keep your boundary intact for future days while pausing it for 30 minutes today. Choose a Streak Shield or log a brief reflection.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AnchorTheme.extendedColors.mutedText,
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(enabled = hasShield, onClick = onConfirmShieldSnooze)
+                        .testTag("snooze_use_shield_button"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Shield,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    text = "Use 1 Streak Shield",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = if (hasShield) {
+                                        "$weeklyShieldsRemaining left this week"
+                                    } else {
+                                        "No shields left — use reflection below"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AnchorTheme.extendedColors.mutedText,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = AnchorTheme.extendedColors.hairlineBorder)
+
+                OutlinedTextField(
+                    value = reflectionNote,
+                    onValueChange = { if (it.length <= 160) reflectionNote = it },
+                    label = { Text("Or write a brief reflection (12+ chars)") },
+                    placeholder = { Text("e.g., Need to answer an urgent family call") },
+                    minLines = 2,
+                    maxLines = 4,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = AnchorTheme.extendedColors.hairlineBorder,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("snooze_reflection_input"),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirmReflectionSnooze(reflectionNote) },
+                enabled = reflectionReady,
+                modifier = Modifier.testTag("snooze_confirm_reflection_button"),
+            ) {
+                Text(
+                    text = "Pause 30m",
+                    color = if (reflectionReady) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        AnchorTheme.extendedColors.mutedText.copy(alpha = 0.5f)
+                    },
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Keep Active", color = AnchorTheme.extendedColors.mutedText)
+            }
+        },
+    )
 }
 
 @Composable
