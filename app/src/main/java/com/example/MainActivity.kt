@@ -133,6 +133,7 @@ class MainActivity : ComponentActivity() {
                             Box(modifier = Modifier.fillMaxSize()) {
                                 AnchorMainScaffold(
                                     uiState = uiState,
+                                    remainingSecondsFlow = viewModel.remainingSeconds,
                                     isDarkTheme = isDarkTheme,
                                     onToggleTheme = { viewModel.toggleThemeMode(isDarkTheme) },
                                     onSelectPreset = viewModel::selectTimerPreset,
@@ -190,9 +191,10 @@ class MainActivity : ComponentActivity() {
                                 )
 
                                 activeOverlay?.let { overlay ->
+                                    val liveRemainingSeconds by viewModel.remainingSeconds.collectAsStateWithLifecycle()
                                     InterceptionOverlayHost(
                                         overlay = overlay,
-                                        remainingTimerSeconds = uiState.timerState.remainingSeconds,
+                                        remainingTimerSeconds = liveRemainingSeconds,
                                         focusIntegrityStreak = uiState.interactive.focusIntegrityStreak,
                                         ulyssesFrictionLevel = if (uiState.interactive.ulyssesPactEnabled) {
                                             uiState.interactive.ulyssesFrictionLevel

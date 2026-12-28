@@ -120,7 +120,7 @@ fun BreathPacerSheetContent(
         isInhale -> 1.0f
         else -> 0.56f
     }
-    val breathScale by animateFloatAsState(
+    val breathScaleState = animateFloatAsState(
         targetValue = targetScale,
         animationSpec = tween(durationMillis = 2_800, easing = FastOutSlowInEasing),
         label = "breath_circle_scale",
@@ -175,6 +175,7 @@ fun BreathPacerSheetContent(
             contentAlignment = Alignment.Center,
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
+                val breathScale = breathScaleState.value
                 val maxRadius = size.minDimension / 2f
                 drawCircle(
                     color = hairline.copy(alpha = 0.7f),

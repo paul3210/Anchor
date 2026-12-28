@@ -56,6 +56,7 @@ import com.example.ui.insights.InsightsScreen
 import com.example.ui.overlays.ActiveInterceptionOverlay
 import com.example.ui.rhythms.RhythmsScreen
 import com.example.ui.theme.AnchorTheme
+import kotlinx.coroutines.flow.StateFlow
 
 enum class AnchorDestination(
     val route: String,
@@ -72,6 +73,7 @@ enum class AnchorDestination(
 @Composable
 fun AnchorMainScaffold(
     uiState: AnchorUiState,
+    remainingSecondsFlow: StateFlow<Int>,
     isDarkTheme: Boolean,
     onToggleTheme: () -> Unit,
     onSelectPreset: (minutes: Int, isCustom: Boolean) -> Unit,
@@ -176,6 +178,7 @@ fun AnchorMainScaffold(
                     composable(AnchorDestination.ANCHOR.route) {
                         AnchorHomeScreen(
                             uiState = uiState,
+                            remainingSecondsFlow = remainingSecondsFlow,
                             isDarkTheme = isDarkTheme,
                             onToggleTheme = onToggleTheme,
                             onSelectPreset = onSelectPreset,

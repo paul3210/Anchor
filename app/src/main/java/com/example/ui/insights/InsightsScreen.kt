@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -49,6 +50,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -80,6 +82,7 @@ import com.example.data.usage.DailyUsageBucket
 import com.example.data.usage.UsageInsightsSnapshot
 import com.example.data.usage.UsageStatsHelper
 import com.example.ui.components.AnchorCard
+import com.example.ui.components.CachedAppIcon
 import com.example.ui.components.EditorialBadge
 import com.example.ui.home.AnchorProPaywallSheetContent
 import com.example.ui.model.ImpulseTriggerOption
@@ -103,7 +106,10 @@ fun InsightsScreen(
     var refreshTick by remember { mutableIntStateOf(0) }
     var snapshot by remember { mutableStateOf(UsageInsightsSnapshot.fallbackPreview(isWeekly = false)) }
     var showPaywallSheet by remember { mutableStateOf(false) }
-    val activeSoundscape by FocusSoundscapeEngine.activeSoundscape.collectAsStateWithLifecycle()
+    val listState = rememberLazyListState()
+    val isScrolled by remember {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 }
+    }
 
     // Re-check Usage Access permission automatically when returning from Android Settings
     DisposableEffect(lifecycleOwner) {
@@ -150,6 +156,7 @@ fun InsightsScreen(
         contentAlignment = Alignment.TopCenter,
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 600.dp),
@@ -157,7 +164,7 @@ fun InsightsScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             // Header + Today / Week Segmented Toggle
-            item {
+            item(key = "insights_header", contentType = "header") {
                 Text(
                     text = stringResource(R.string.insights_eyebrow),
                     style = MaterialTheme.typography.labelSmall,
@@ -183,7 +190,7 @@ fun InsightsScreen(
             }
 
             // Top Insights Summary Card (shows Sample Preview + 1-tap Connect button until Usage Access is granted)
-            item {
+            item(key = "insights_summary", contentType = "summary_card") {
                 InsightsSummaryCard(
                     snapshot = snapshot,
                     periodBudget = periodBudget,
@@ -196,7 +203,7 @@ fun InsightsScreen(
 
             // 7-Day Sage & Gold Bar Chart under Week toggle
             if (isWeekly) {
-                item {
+                item(key = "insights_weekly_chart", contentType = "chart_card") {
                     WeeklySageGoldChartCard(
                         dailyBuckets = snapshot.dailyBuckets,
                         focusMinutesByDateKey = sampleFocusByDay,
@@ -206,7 +213,7 @@ fun InsightsScreen(
             }
 
             // 2x2 Diagnostic Grid
-            item {
+            item(key = "insights_diagnostic_grid", contentType = "diagnostic_grid") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier
@@ -275,9 +282,10 @@ fun InsightsScreen(
 
             // Live Top 5 Most-Used Apps Today (shown when UsageStatsManager is granted)
             if (snapshot.isPermissionGranted) {
-                item {
+                item(key = "insights_top_apps", contentType = "top_apps_card") {
+                    val topFive = remember(snapshot.topAppsToday) { snapshot.topAppsToday.take(5) }
                     TopAppsTodayCard(
-                        topAppsToday = snapshot.topAppsToday.take(5),
+                        topAppsToday = topFive,
                         gateways = interactive.gateways,
                         totalResistedOpens = interactive.resistedImpulses,
                     )
@@ -285,7 +293,7 @@ fun InsightsScreen(
             }
 
             // Distraction Drivers Card (Emotional Trigger Breakdown)
-            item {
+            item(key = "insights_distraction_drivers", contentType = "drivers_card") {
                 DistractionDriversCard(
                     triggerCounts = interactive.triggerCounts,
                     isWeekly = isWeekly,
@@ -295,27 +303,33 @@ fun InsightsScreen(
             }
 
             // Impulse Gate Impact List
-            item {
+            item(key = "insights_gate_impact", contentType = "impact_card") {
                 ImpulseGateImpactCard(
                     gateways = interactive.gateways,
                     usageEntries = snapshot.perAppUsage,
                     isWeekly = isWeekly,
-                    resolveIcon = { name -> UsageStatsHelper.resolveKnownAppIcon(context, name) },
                 )
             }
 
-            // Compact 1-line Soundscape Status Bar (full controls live on Home)
-            item {
+            // Compact 1-line Soundscape Status Bar (collects audio state as a leaf composable)
+            item(key = "insights_soundscape_status", contentType = "soundscape_bar") {
                 CompactSoundscapeStatusBar(
-                    activeSoundscape = activeSoundscape,
                     onStopSoundscape = { FocusSoundscapeEngine.stop() },
                     onOpenHomeSoundscapes = onNavigateToFocusHome,
                 )
             }
 
-            item {
+            item(key = "insights_bottom_spacer", contentType = "spacer") {
                 Spacer(modifier = Modifier.height(8.dp))
             }
+        }
+        if (isScrolled) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(AnchorTheme.extendedColors.hairlineBorder.copy(alpha = 0.45f)),
+            )
         }
     }
 
@@ -445,15 +459,22 @@ private fun WeeklySageGoldChartCard(
     focusMinutesByDateKey: Map<String, Int>,
     isSamplePreview: Boolean,
 ) {
-    val buckets = dailyBuckets.ifEmpty {
-        UsageStatsHelper.run { UsageInsightsSnapshot.fallbackPreview(isWeekly = true).dailyBuckets }
+    val buckets = remember(dailyBuckets) {
+        dailyBuckets.ifEmpty {
+            UsageInsightsSnapshot.fallbackPreview(isWeekly = true).dailyBuckets
+        }
     }
-    val maxVal = buckets.maxOfOrNull { bucket ->
-        maxOf(bucket.screenTimeMinutes, focusMinutesByDateKey[bucket.dateKey] ?: 0)
-    }?.coerceAtLeast(30) ?: 60
-
-    val totalWeekFocus = buckets.sumOf { focusMinutesByDateKey[it.dateKey] ?: 0 }
-    val totalWeekScreen = buckets.sumOf { it.screenTimeMinutes }
+    val maxVal = remember(buckets, focusMinutesByDateKey) {
+        buckets.maxOfOrNull { bucket ->
+            maxOf(bucket.screenTimeMinutes, focusMinutesByDateKey[bucket.dateKey] ?: 0)
+        }?.coerceAtLeast(30) ?: 60
+    }
+    val totalWeekFocus = remember(buckets, focusMinutesByDateKey) {
+        buckets.sumOf { focusMinutesByDateKey[it.dateKey] ?: 0 }
+    }
+    val totalWeekScreen = remember(buckets) {
+        buckets.sumOf { it.screenTimeMinutes }
+    }
 
     AnchorCard(
         contentPadding = PaddingValues(18.dp),
@@ -614,7 +635,15 @@ private fun TopAppsTodayCard(
     gateways: List<ImpulseGatewayItem>,
     totalResistedOpens: Int,
 ) {
-    val maxMinutes = topAppsToday.maxOfOrNull { it.durationMinutes }?.coerceAtLeast(1) ?: 1
+    val maxMinutes = remember(topAppsToday) {
+        topAppsToday.maxOfOrNull { it.durationMinutes }?.coerceAtLeast(1) ?: 1
+    }
+    val gatewayResistedByPackage = remember(gateways) {
+        gateways.filter { it.packageName.isNotBlank() }.associate { it.packageName to it.resistedCount }
+    }
+    val gatewayResistedByName = remember(gateways) {
+        gateways.associate { it.appName.lowercase() to it.resistedCount }
+    }
 
     AnchorCard(
         contentPadding = PaddingValues(18.dp),
@@ -670,11 +699,8 @@ private fun TopAppsTodayCard(
                         color = AnchorTheme.extendedColors.hairlineBorder,
                     )
                 }
-                val matchedGateway = gateways.firstOrNull { gw ->
-                    (gw.packageName.isNotBlank() && gw.packageName == entry.packageName) ||
-                        gw.appName.equals(entry.appLabel, ignoreCase = true)
-                }
-                val resistedOpens = matchedGateway?.resistedCount ?: 0
+                val resistedOpens = gatewayResistedByPackage[entry.packageName]
+                    ?: gatewayResistedByName[entry.appLabel.lowercase()]
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -726,7 +752,7 @@ private fun TopAppsTodayCard(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = if (matchedGateway != null) {
+                                text = if (resistedOpens != null) {
                                     "${formatBudgetDuration(entry.durationMinutes)} · $resistedOpens resisted"
                                 } else {
                                     formatBudgetDuration(entry.durationMinutes)
@@ -764,10 +790,10 @@ private fun TopAppsTodayCard(
 
 @Composable
 private fun CompactSoundscapeStatusBar(
-    activeSoundscape: FocusSoundscapeOption,
     onStopSoundscape: () -> Unit,
     onOpenHomeSoundscapes: () -> Unit,
 ) {
+    val activeSoundscape by FocusSoundscapeEngine.activeSoundscape.collectAsStateWithLifecycle()
     val isPlaying = activeSoundscape != FocusSoundscapeOption.OFF
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -929,10 +955,13 @@ private fun DistractionDriversCard(
     isProUnlocked: Boolean,
     onRequestPaywall: () -> Unit,
 ) {
-    val keys = ImpulseTriggerOption.entries.map { it.storageKey }
     val multiplier = if (isWeekly) 3 else 1
-    val values = keys.map { key -> key to ((triggerCounts[key] ?: 0) * multiplier) }
-    val total = values.sumOf { it.second }.coerceAtLeast(1)
+    val values = remember(triggerCounts, multiplier) {
+        ImpulseTriggerOption.entries.map { option ->
+            option.storageKey to ((triggerCounts[option.storageKey] ?: 0) * multiplier)
+        }
+    }
+    val total = remember(values) { values.sumOf { it.second }.coerceAtLeast(1) }
 
     AnchorCard {
         Row(
@@ -1082,10 +1111,19 @@ private fun ImpulseGateImpactCard(
     gateways: List<ImpulseGatewayItem>,
     usageEntries: List<AppUsageEntry>,
     isWeekly: Boolean,
-    resolveIcon: (String) -> ImageBitmap?,
 ) {
     val multiplier = if (isWeekly) 4 else 1
-    val maxResisted = gateways.maxOfOrNull { it.resistedCount * multiplier }?.coerceAtLeast(1) ?: 1
+    val maxResisted = remember(gateways, multiplier) {
+        gateways.maxOfOrNull { it.resistedCount * multiplier }?.coerceAtLeast(1) ?: 1
+    }
+    val usageIconByPackage = remember(usageEntries) {
+        usageEntries.filter { it.packageName.isNotBlank() && it.icon != null }
+            .associate { it.packageName to it.icon }
+    }
+    val usageIconByLabel = remember(usageEntries) {
+        usageEntries.filter { it.icon != null }
+            .associate { it.appLabel.lowercase() to it.icon }
+    }
 
     AnchorCard {
         Text(
@@ -1108,11 +1146,8 @@ private fun ImpulseGateImpactCard(
                     color = AnchorTheme.extendedColors.hairlineBorder,
                 )
             }
-            val matchedUsage = usageEntries.firstOrNull {
-                (gw.packageName.isNotBlank() && it.packageName == gw.packageName) ||
-                    it.appLabel.equals(gw.appName, ignoreCase = true)
-            }
-            val iconBitmap = matchedUsage?.icon ?: remember(gw.appName) { resolveIcon(gw.appName) }
+            val preloadedIcon = usageIconByPackage[gw.packageName]
+                ?: usageIconByLabel[gw.appName.lowercase()]
             val resisted = gw.resistedCount * multiplier
             val minutesSaved = resisted * 6
 
@@ -1120,33 +1155,13 @@ private fun ImpulseGateImpactCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (iconBitmap != null) {
-                    Image(
-                        bitmap = iconBitmap,
-                        contentDescription = "${gw.appName} icon",
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(10.dp)),
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.primaryContainer)
-                            .border(
-                                BorderStroke(1.dp, AnchorTheme.extendedColors.hairlineBorder),
-                                RoundedCornerShape(10.dp),
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = gw.appName.take(1).uppercase(),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                }
+                CachedAppIcon(
+                    packageName = gw.packageName,
+                    appName = gw.appName,
+                    size = 38.dp,
+                    cornerRadius = 10.dp,
+                    preloadedIcon = preloadedIcon,
+                )
 
                 Spacer(modifier = Modifier.width(12.dp))
 

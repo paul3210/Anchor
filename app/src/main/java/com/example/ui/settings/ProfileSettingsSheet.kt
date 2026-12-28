@@ -19,10 +19,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Air
 import androidx.compose.material.icons.outlined.BatteryChargingFull
@@ -145,29 +144,29 @@ fun ProfileSettingsSheetContent(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp)
-            .padding(bottom = 28.dp),
+    LazyColumn(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Column {
-            Text(
-                text = "Profile & Sanctuary Settings",
-                style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "Your local sanctuary ID, backups, and reliability controls.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = AnchorTheme.extendedColors.mutedText,
-            )
+        item(key = "settings_header", contentType = "header") {
+            Column {
+                Text(
+                    text = "Profile & Sanctuary Settings",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Your local sanctuary ID, backups, and reliability controls.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AnchorTheme.extendedColors.mutedText,
+                )
+            }
         }
 
         // Local Sanctuary ID & JSON Backup Card
+        item(key = "settings_account", contentType = "account_card") {
         ProfileAccountCard(
             interactive = interactive,
             onSaveDisplayName = onSaveDisplayName,
@@ -179,8 +178,10 @@ fun ProfileSettingsSheetContent(
                 restoreBackupLauncher.launch(arrayOf("application/json", "text/plain"))
             },
         )
+        }
 
         // Appearance card (Light / Dark)
+        item(key = "settings_appearance", contentType = "settings_card") {
         AnchorCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -222,15 +223,19 @@ fun ProfileSettingsSheetContent(
                 )
             }
         }
+        }
 
         // Background Protection diagnostic card
+        item(key = "settings_battery", contentType = "settings_card") {
         KeepAnchorReliableCard(
             isBatteryUnrestricted = isBatteryUnrestricted,
             detectedManufacturer = detectedManufacturer,
             onRequestUnrestrictedBattery = onRequestUnrestrictedBattery,
         )
+        }
 
         // Focus Guard Permissions card
+        item(key = "settings_permissions", contentType = "settings_card") {
         AnchorCard(contentPadding = PaddingValues(16.dp)) {
             Text(
                 text = "Focus Guard Permissions",
@@ -294,8 +299,10 @@ fun ProfileSettingsSheetContent(
                 testTag = "settings_notification_listener_row",
             )
         }
+        }
 
         // Focus & Weekly Automation card (Screen-Free Rest + Sunday 7:00 PM Digest)
+        item(key = "settings_automation", contentType = "settings_card") {
         AnchorCard(contentPadding = PaddingValues(16.dp)) {
             Text(
                 text = "Focus & Weekly Automation",
@@ -391,8 +398,10 @@ fun ProfileSettingsSheetContent(
                 )
             }
         }
+        }
 
         // Diagnostics & Overlay Test section (moved out of main Home screen)
+        item(key = "settings_diagnostics", contentType = "settings_card") {
         DiagnosticsAndOverlayTestCard(
             hasNotificationPermission = hasNotificationPermission,
             onTestPause = onTestPause,
@@ -400,9 +409,11 @@ fun ProfileSettingsSheetContent(
             onPreviewUlysses = onPreviewUlysses,
             onPreviewCoolOff = onPreviewCoolOff,
         )
+        }
 
         // Debug-only Pro Preview toggle
         if (BuildConfig.DEBUG) {
+            item(key = "settings_debug_pro", contentType = "settings_card") {
             AnchorCard(
                 containerColor = AnchorTheme.extendedColors.cardSubtle,
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
@@ -438,6 +449,7 @@ fun ProfileSettingsSheetContent(
                         modifier = Modifier.testTag("profile_preview_pro_switch"),
                     )
                 }
+            }
             }
         }
     }

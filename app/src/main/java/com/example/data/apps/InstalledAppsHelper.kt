@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.drawable.Drawable
 import android.os.Build
+import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.drawable.toBitmap
@@ -27,6 +28,10 @@ data class LaunchableAppInfo(
 )
 
 object InstalledAppsHelper {
+
+    private const val MAX_ICON_CACHE_ENTRIES = 64
+    private const val MAX_ICON_BITMAP_PX = 128
+    private val iconCache = LruCache<String, ImageBitmap>(MAX_ICON_CACHE_ENTRIES)
 
     val defaultEntries: List<LaunchableAppInfo> = listOf(
         LaunchableAppInfo("com.google.android.youtube", "YouTube", null),
@@ -68,38 +73,76 @@ object InstalledAppsHelper {
         }
     }
 
+    fun getCachedAppIcon(packageName: String, appName: String = ""): ImageBitmap? {
+        for (pkg in candidatePackages(packageName, appName)) {
+            val cached = synchronized(iconCache) { iconCache.get(pkg) }
+            if (cached != null) return cached
+        }
+        return null
+    }
+
+    fun putCachedAppIcon(packageName: String, icon: ImageBitmap) {
+        val cleanPkg = packageName.trim()
+        if (cleanPkg.isEmpty()) return
+        synchronized(iconCache) {
+            iconCache.put(cleanPkg, icon)
+        }
+    }
+
+    suspend fun loadAppIconBitmapAsync(
+        context: Context,
+        packageName: String,
+        appName: String = "",
+    ): ImageBitmap? {
+        getCachedAppIcon(packageName, appName)?.let { return it }
+        val appContext = context.applicationContext
+        return withContext(Dispatchers.IO) {
+            loadAppIconBitmap(appContext, packageName, appName)
+        }
+    }
+
     fun loadAppIconBitmap(
         context: Context,
         packageName: String,
         appName: String = "",
     ): ImageBitmap? {
-        val candidates = buildList {
-            val cleanPkg = packageName.trim()
-            if (cleanPkg.isNotEmpty()) add(cleanPkg)
-            val knownPkg = knownPackageForAppName(appName)
-            if (knownPkg.isNotEmpty() && knownPkg != cleanPkg) add(knownPkg)
-            if (cleanPkg.equals("com.zhiliaoapp.musically", ignoreCase = true) ||
-                appName.equals("TikTok", ignoreCase = true)
-            ) {
-                add("com.ss.android.ugc.trill")
-            }
-            if (cleanPkg.equals("com.twitter.android", ignoreCase = true) ||
-                appName.contains("twitter", ignoreCase = true)
-            ) {
-                add("com.x.android")
-            }
-        }
+        getCachedAppIcon(packageName, appName)?.let { return it }
         val pm = context.packageManager
+        val candidates = candidatePackages(packageName, appName)
         for (pkg in candidates) {
             val icon = runCatching {
                 drawableToImageBitmap(pm.getApplicationIcon(pkg))
             }.getOrNull()
-            if (icon != null) return icon
+            if (icon != null) {
+                putCachedAppIcon(pkg, icon)
+                val primaryKey = packageName.trim()
+                if (primaryKey.isNotEmpty() && primaryKey != pkg) {
+                    putCachedAppIcon(primaryKey, icon)
+                }
+                return icon
+            }
         }
         return null
     }
 
-    private fun knownPackageForAppName(appName: String): String = when (appName.trim().lowercase()) {
+    private fun candidatePackages(packageName: String, appName: String): List<String> = buildList {
+        val cleanPkg = packageName.trim()
+        if (cleanPkg.isNotEmpty()) add(cleanPkg)
+        val knownPkg = knownPackageForAppName(appName)
+        if (knownPkg.isNotEmpty() && knownPkg != cleanPkg) add(knownPkg)
+        if (cleanPkg.equals("com.zhiliaoapp.musically", ignoreCase = true) ||
+            appName.equals("TikTok", ignoreCase = true)
+        ) {
+            add("com.ss.android.ugc.trill")
+        }
+        if (cleanPkg.equals("com.twitter.android", ignoreCase = true) ||
+            appName.contains("twitter", ignoreCase = true)
+        ) {
+            add("com.x.android")
+        }
+    }
+
+    fun knownPackageForAppName(appName: String): String = when (appName.trim().lowercase()) {
         "youtube" -> "com.google.android.youtube"
         "instagram" -> "com.instagram.android"
         "tiktok" -> "com.zhiliaoapp.musically"
@@ -138,10 +181,10 @@ object InstalledAppsHelper {
                 val label = ri.loadLabel(pm)?.toString()?.takeIf { it.isNotBlank() } ?: continue
                 val appInfo = ri.activityInfo?.applicationInfo
                 val isGameApp = isApplicationGame(appInfo)
-                val icon = runCatching {
+                val icon = getCachedAppIcon(pkg, label) ?: runCatching {
                     val drawable = runCatching { pm.getApplicationIcon(pkg) }
                         .getOrElse { ri.loadIcon(pm) }
-                    drawableToImageBitmap(drawable)
+                    drawableToImageBitmap(drawable).also { putCachedAppIcon(pkg, it) }
                 }.getOrNull()
                 installedMap[pkg] = LaunchableAppInfo(
                     packageName = pkg,
@@ -187,9 +230,17 @@ object InstalledAppsHelper {
         return legacyFlag || categoryGame
     }
 
-    private fun drawableToImageBitmap(drawable: Drawable): ImageBitmap {
-        return if (drawable.intrinsicWidth > 0 && drawable.intrinsicHeight > 0) {
-            drawable.toBitmap(config = Bitmap.Config.ARGB_8888).asImageBitmap()
+    internal fun drawableToImageBitmap(drawable: Drawable): ImageBitmap {
+        val rawWidth = drawable.intrinsicWidth
+        val rawHeight = drawable.intrinsicHeight
+        return if (rawWidth > 0 && rawHeight > 0) {
+            val scale = minOf(
+                1f,
+                MAX_ICON_BITMAP_PX.toFloat() / maxOf(rawWidth, rawHeight).toFloat(),
+            )
+            val width = (rawWidth * scale).toInt().coerceAtLeast(1)
+            val height = (rawHeight * scale).toInt().coerceAtLeast(1)
+            drawable.toBitmap(width = width, height = height, config = Bitmap.Config.ARGB_8888).asImageBitmap()
         } else {
             drawable.toBitmap(width = 96, height = 96, config = Bitmap.Config.ARGB_8888).asImageBitmap()
         }

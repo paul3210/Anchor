@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -107,7 +109,14 @@ fun RhythmsScreen(
     var snoozingRhythm by remember { mutableStateOf<AttentionRhythmItem?>(null) }
     var showPaywallSheet by remember { mutableStateOf(false) }
 
-    val activeCount = rhythms.count { it.isEnabled }
+    val activeCount = remember(rhythms) { rhythms.count { it.isEnabled } }
+    val addedBlueprintTitles = remember(rhythms) {
+        rhythms.map { it.title.lowercase() }.toSet()
+    }
+    val listState = rememberLazyListState()
+    val isScrolled by remember {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 }
+    }
 
     val previewPainter = if (LocalInspectionMode.current) {
         painterResource(R.drawable.img_calm_rhythms_1798311630605)
@@ -120,6 +129,7 @@ fun RhythmsScreen(
         contentAlignment = Alignment.TopCenter,
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 600.dp),
@@ -127,7 +137,7 @@ fun RhythmsScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             // Header & Rhythm Integrity Pill
-            item {
+            item(key = "rhythms_header", contentType = "header") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -183,7 +193,7 @@ fun RhythmsScreen(
             }
 
             // Pre-Rhythm 5-Minute Warning Toggle Card
-            item {
+            item(key = "rhythms_pre_warning", contentType = "settings_card") {
                 AnchorCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -237,7 +247,7 @@ fun RhythmsScreen(
             }
 
             // Section header: Active Boundary Schedules
-            item {
+            item(key = "rhythms_schedules_header", contentType = "section_header") {
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -270,7 +280,7 @@ fun RhythmsScreen(
             }
 
             if (rhythms.isEmpty()) {
-                item {
+                item(key = "rhythms_empty", contentType = "empty_card") {
                     AnchorCard {
                         Text(
                             text = "No schedules yet. Add a Psychology Blueprint below or craft your own rhythm.",
@@ -280,7 +290,11 @@ fun RhythmsScreen(
                     }
                 }
             } else {
-                items(rhythms, key = { it.id }) { rhythm ->
+                items(
+                    items = rhythms,
+                    key = { it.id },
+                    contentType = { "rhythm_schedule_card" },
+                ) { rhythm ->
                     RhythmScheduleCard(
                         rhythm = rhythm,
                         onClickCard = {
@@ -309,7 +323,7 @@ fun RhythmsScreen(
             }
 
             // Full-width outlined "+ Create Custom Rhythm"
-            item {
+            item(key = "rhythms_create_button", contentType = "action_button") {
                 OutlinedButton(
                     onClick = {
                         editingRhythm = null
@@ -341,7 +355,7 @@ fun RhythmsScreen(
             }
 
             // Psychology Blueprints section
-            item {
+            item(key = "rhythms_blueprints_header", contentType = "section_header") {
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = "Psychology Blueprints",
@@ -356,10 +370,12 @@ fun RhythmsScreen(
                 )
             }
 
-            items(PsychologyBlueprint.catalog, key = { it.id }) { blueprint ->
-                val alreadyAdded = rhythms.any {
-                    it.title.equals(blueprint.title, ignoreCase = true)
-                }
+            items(
+                items = PsychologyBlueprint.catalog,
+                key = { it.id },
+                contentType = { "blueprint_card" },
+            ) { blueprint ->
+                val alreadyAdded = blueprint.title.lowercase() in addedBlueprintTitles
                 BlueprintDashedCard(
                     blueprint = blueprint,
                     alreadyAdded = alreadyAdded,
@@ -370,9 +386,18 @@ fun RhythmsScreen(
                 )
             }
 
-            item {
+            item(key = "rhythms_bottom_spacer", contentType = "spacer") {
                 Spacer(modifier = Modifier.height(8.dp))
             }
+        }
+        // Subtle hairline scroll indicator deferred to draw/layer phase
+        if (isScrolled) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(AnchorTheme.extendedColors.hairlineBorder.copy(alpha = 0.45f)),
+            )
         }
     }
 

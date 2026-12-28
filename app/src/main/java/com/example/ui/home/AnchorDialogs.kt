@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -1064,14 +1066,17 @@ fun AddGatewayDialog(
                     )
                 }
 
-                Column(
+                LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 176.dp)
-                        .verticalScroll(rememberScrollState()),
+                        .heightIn(max = 176.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    filtered.forEach { app ->
+                    items(
+                        items = filtered,
+                        key = { it.packageName },
+                        contentType = { "gateway_app_row" },
+                    ) { app ->
                         val isSelected = selectedApps.containsKey(app.packageName)
                         Surface(
                             shape = RoundedCornerShape(12.dp),

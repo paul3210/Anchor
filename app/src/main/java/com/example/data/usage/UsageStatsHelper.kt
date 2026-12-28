@@ -15,6 +15,7 @@ import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import com.example.data.apps.InstalledAppsHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Calendar
@@ -406,16 +407,22 @@ object UsageStatsHelper {
         return excluded
     }
 
+    fun getCachedKnownAppIcon(appName: String): ImageBitmap? {
+        val pkg = InstalledAppsHelper.knownPackageForAppName(appName)
+        if (pkg.isEmpty()) return null
+        return InstalledAppsHelper.getCachedAppIcon(pkg, appName)
+    }
+
+    suspend fun resolveKnownAppIconAsync(context: Context, appName: String): ImageBitmap? {
+        val pkg = InstalledAppsHelper.knownPackageForAppName(appName)
+        if (pkg.isEmpty()) return null
+        return InstalledAppsHelper.loadAppIconBitmapAsync(context, pkg, appName)
+    }
+
     fun resolveKnownAppIcon(context: Context, appName: String): ImageBitmap? {
-        val pkg = when (appName.trim().lowercase()) {
-            "youtube" -> "com.google.android.youtube"
-            "instagram" -> "com.instagram.android"
-            "tiktok" -> "com.zhiliaoapp.musically"
-            "reddit" -> "com.reddit.frontpage"
-            "x / twitter", "twitter", "x" -> "com.twitter.android"
-            else -> return null
-        }
-        return resolveAppIconBitmap(context.packageManager, pkg)
+        val pkg = InstalledAppsHelper.knownPackageForAppName(appName)
+        if (pkg.isEmpty()) return null
+        return InstalledAppsHelper.loadAppIconBitmap(context, pkg, appName)
     }
 
     private fun resolveAppLabel(pm: PackageManager, packageName: String): String = runCatching {
@@ -423,10 +430,15 @@ object UsageStatsHelper {
         pm.getApplicationLabel(info).toString()
     }.getOrDefault(packageName.substringAfterLast('.').replaceFirstChar { it.uppercase() })
 
-    private fun resolveAppIconBitmap(pm: PackageManager, packageName: String): ImageBitmap? = runCatching {
-        val drawable = pm.getApplicationIcon(packageName)
-        drawableToImageBitmap(drawable)
-    }.getOrNull()
+    private fun resolveAppIconBitmap(pm: PackageManager, packageName: String): ImageBitmap? {
+        InstalledAppsHelper.getCachedAppIcon(packageName)?.let { return it }
+        return runCatching {
+            val drawable = pm.getApplicationIcon(packageName)
+            drawableToImageBitmap(drawable).also {
+                InstalledAppsHelper.putCachedAppIcon(packageName, it)
+            }
+        }.getOrNull()
+    }
 
     private fun drawableToImageBitmap(drawable: Drawable): ImageBitmap {
         val size = 96

@@ -33,6 +33,8 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -214,19 +216,22 @@ private fun OnboardingGatewaysStep(
     onSelectPreset: (GatewayQuickPreset) -> Unit,
     onContinue: () -> Unit,
 ) {
-    val scrollState = rememberScrollState()
+    val displayedApps = remember(availableApps) { availableApps.take(12) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 24.dp),
     ) {
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .weight(1f)
-                .verticalScroll(scrollState)
-                .padding(top = 18.dp, bottom = 16.dp),
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(top = 18.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            item(key = "onboarding_gateways_header", contentType = "header") {
+            Column {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -306,10 +311,15 @@ private fun OnboardingGatewaysStep(
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(6.dp))
+            }
+            }
 
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                availableApps.take(12).forEach { app ->
+            items(
+                items = displayedApps,
+                key = { it.packageName },
+                contentType = { "onboarding_app_row" },
+            ) { app ->
                     val isSelected = app.packageName in selectedPackages
                     Surface(
                         shape = RoundedCornerShape(16.dp),
@@ -386,7 +396,6 @@ private fun OnboardingGatewaysStep(
                             )
                         }
                     }
-                }
             }
         }
 

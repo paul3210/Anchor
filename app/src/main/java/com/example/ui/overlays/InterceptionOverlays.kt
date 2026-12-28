@@ -376,7 +376,7 @@ private fun BreathPacerOverlayContent(
         isInhale -> 1.0f
         else -> 0.56f
     }
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = targetScale,
         animationSpec = tween(2_800, easing = FastOutSlowInEasing),
         label = "overlay_breath_scale",
@@ -450,6 +450,7 @@ private fun BreathPacerOverlayContent(
                 contentAlignment = Alignment.Center,
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
+                    val scale = scaleState.value
                     val maxR = size.minDimension / 2f
                     drawCircle(color = hairline.copy(alpha = 0.7f), radius = maxR - 2.dp.toPx(), style = Stroke(1.dp.toPx()))
                     drawCircle(color = primaryContainer.copy(alpha = 0.8f), radius = maxR * (0.45f + 0.50f * scale))

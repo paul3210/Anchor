@@ -17,10 +17,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Air
@@ -112,13 +112,12 @@ fun RhythmBuilderSheetContent(
     val dayLabels = listOf("M", "T", "W", "T", "F", "S", "S")
     val canSave = title.trim().isNotEmpty() && selectedDays.isNotEmpty()
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp)
-            .padding(bottom = 28.dp),
+    LazyColumn(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 28.dp),
     ) {
+        item(key = "rhythm_builder_form", contentType = "form_header") {
+        Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -293,101 +292,124 @@ fun RhythmBuilderSheetContent(
             color = MaterialTheme.colorScheme.onBackground,
         )
         Spacer(modifier = Modifier.height(8.dp))
-        AnchorCard(contentPadding = PaddingValues(vertical = 4.dp, horizontal = 14.dp)) {
-            installedApps.forEachIndexed { index, appInfo ->
-                if (index > 0) {
-                    HorizontalDivider(color = AnchorTheme.extendedColors.hairlineBorder)
-                }
-                val appLabel = appInfo.appLabel
-                val checked = appLabel in selectedApps
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 52.dp)
-                        .clickable {
-                            selectedApps = if (checked) selectedApps - appLabel else selectedApps + appLabel
-                        }
-                        .padding(vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+        }
+        }
+
+        itemsIndexed(
+            items = installedApps,
+            key = { _, appInfo -> appInfo.packageName.ifBlank { "fallback_${appInfo.appLabel}" } },
+            contentType = { _, _ -> "app_check_row" },
+        ) { index, appInfo ->
+            val appLabel = appInfo.appLabel
+            val checked = appLabel in selectedApps
+            val isFirst = index == 0
+            val isLast = index == installedApps.lastIndex
+            val cardShape = when {
+                isFirst && isLast -> RoundedCornerShape(20.dp)
+                isFirst -> RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+                isLast -> RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp)
+                else -> RoundedCornerShape(0.dp)
+            }
+            Surface(
+                shape = cardShape,
+                color = AnchorTheme.extendedColors.cardBackground,
+                border = BorderStroke(1.dp, AnchorTheme.extendedColors.hairlineBorder),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 14.dp)) {
+                    if (!isFirst) {
+                        HorizontalDivider(color = AnchorTheme.extendedColors.hairlineBorder)
+                    }
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        if (appInfo.icon != null) {
-                            Image(
-                                bitmap = appInfo.icon,
-                                contentDescription = "${appLabel} icon",
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .clip(RoundedCornerShape(8.dp)),
-                            )
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(MaterialTheme.colorScheme.primaryContainer),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = appLabel.take(1).uppercase(),
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                )
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .clickable {
+                                selectedApps = if (checked) selectedApps - appLabel else selectedApps + appLabel
                             }
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = appLabel,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (appInfo.packageName.isNotBlank()) {
+                            .padding(vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            if (appInfo.icon != null) {
+                                Image(
+                                    bitmap = appInfo.icon,
+                                    contentDescription = "${appLabel} icon",
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(RoundedCornerShape(8.dp)),
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(MaterialTheme.colorScheme.primaryContainer),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = appLabel.take(1).uppercase(),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = appInfo.packageName,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = AnchorTheme.extendedColors.mutedText,
+                                    text = appLabel,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                if (appInfo.packageName.isNotBlank()) {
+                                    Text(
+                                        text = appInfo.packageName,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = AnchorTheme.extendedColors.mutedText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .size(22.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(
-                                if (checked) MaterialTheme.colorScheme.primary else AnchorTheme.extendedColors.cardSubtle,
-                            )
-                            .border(
-                                BorderStroke(
-                                    1.dp,
-                                    if (checked) MaterialTheme.colorScheme.primary else AnchorTheme.extendedColors.hairlineBorder,
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(
+                                    if (checked) MaterialTheme.colorScheme.primary else AnchorTheme.extendedColors.cardSubtle,
+                                )
+                                .border(
+                                    BorderStroke(
+                                        1.dp,
+                                        if (checked) MaterialTheme.colorScheme.primary else AnchorTheme.extendedColors.hairlineBorder,
+                                    ),
+                                    RoundedCornerShape(6.dp),
                                 ),
-                                RoundedCornerShape(6.dp),
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (checked) {
-                            Icon(
-                                imageVector = Icons.Outlined.Check,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(14.dp),
-                            )
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (checked) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
+        item(key = "rhythm_builder_save", contentType = "form_footer") {
         Spacer(modifier = Modifier.height(22.dp))
 
         AnchorPrimaryButton(
@@ -423,6 +445,7 @@ fun RhythmBuilderSheetContent(
             },
             testTag = "save_rhythm_button",
         )
+        }
     }
 
     if (pickingStartTime) {

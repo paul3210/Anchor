@@ -25,6 +25,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -85,6 +86,13 @@ class AnchorViewModel(
             remainingSeconds = initialPreset * 60,
         ),
     )
+    private val _remainingSeconds = MutableStateFlow(initialPreset * 60)
+    val remainingSeconds: StateFlow<Int> = _remainingSeconds.asStateFlow()
+
+    private fun setTimerState(next: AnchorTimerState) {
+        timerState.value = next
+        _remainingSeconds.value = next.remainingSeconds
+    }
     private val bannerMessage = MutableStateFlow<String?>(null)
     private val sessionCompletedMinutes = MutableStateFlow<Int?>(null)
     private val sessionCompletedXp = MutableStateFlow(25)
@@ -185,11 +193,13 @@ class AnchorViewModel(
         if (timerState.value.isActive) return
         prefsRepository.selectPreset(minutes, isCustom)
         val seconds = minutes.coerceIn(1, 180) * 60
-        timerState.value = AnchorTimerState(
-            isRunning = false,
-            isPaused = false,
-            totalSeconds = seconds,
-            remainingSeconds = seconds,
+        setTimerState(
+            AnchorTimerState(
+                isRunning = false,
+                isPaused = false,
+                totalSeconds = seconds,
+                remainingSeconds = seconds,
+            ),
         )
     }
 
@@ -212,12 +222,14 @@ class AnchorViewModel(
             prefsRepository.isFocusTimerRunningNow() -> {
                 val remaining = prefsRepository.remainingTimerSecondsNow()
                 val total = prefsRepository.getTimerTotalSeconds().coerceAtLeast(remaining)
-                timerState.value = AnchorTimerState(
-                    isRunning = true,
-                    isPaused = false,
-                    totalSeconds = total,
-                    remainingSeconds = remaining,
-                    isRestMode = false,
+                setTimerState(
+                    AnchorTimerState(
+                        isRunning = true,
+                        isPaused = false,
+                        totalSeconds = total,
+                        remainingSeconds = remaining,
+                        isRestMode = false,
+                    ),
                 )
                 onStartUlyssesService()
                 launchCountdownLoop()
@@ -228,12 +240,14 @@ class AnchorViewModel(
             prefsRepository.isRestTimerRunningNow() -> {
                 val remaining = prefsRepository.remainingTimerSecondsNow()
                 val total = prefsRepository.getTimerTotalSeconds().coerceAtLeast(remaining)
-                timerState.value = AnchorTimerState(
-                    isRunning = true,
-                    isPaused = false,
-                    totalSeconds = total,
-                    remainingSeconds = remaining,
-                    isRestMode = true,
+                setTimerState(
+                    AnchorTimerState(
+                        isRunning = true,
+                        isPaused = false,
+                        totalSeconds = total,
+                        remainingSeconds = remaining,
+                        isRestMode = true,
+                    ),
                 )
                 launchCountdownLoop()
             }
@@ -243,12 +257,14 @@ class AnchorViewModel(
             prefsRepository.isTimerPausedNow() -> {
                 val remaining = prefsRepository.remainingTimerSecondsNow()
                 val total = prefsRepository.getTimerTotalSeconds().coerceAtLeast(remaining)
-                timerState.value = AnchorTimerState(
-                    isRunning = false,
-                    isPaused = true,
-                    totalSeconds = total,
-                    remainingSeconds = remaining,
-                    isRestMode = false,
+                setTimerState(
+                    AnchorTimerState(
+                        isRunning = false,
+                        isPaused = true,
+                        totalSeconds = total,
+                        remainingSeconds = remaining,
+                        isRestMode = false,
+                    ),
                 )
             }
         }
@@ -260,7 +276,7 @@ class AnchorViewModel(
             while (timerState.value.isRunning) {
                 val persistedRemaining = prefsRepository.remainingTimerSecondsNow()
                 if (persistedRemaining <= 0) {
-                    timerState.value = timerState.value.copy(remainingSeconds = 0)
+                    _remainingSeconds.value = 0
                     if (timerState.value.isRestMode) {
                         completeRestCountdown()
                     } else {
@@ -268,7 +284,8 @@ class AnchorViewModel(
                     }
                     break
                 }
-                timerState.value = timerState.value.copy(remainingSeconds = persistedRemaining)
+                // Only update leaf remainingSeconds flow so AnchorUiState does not re-emit every second
+                _remainingSeconds.value = persistedRemaining
                 delay(1_000L)
             }
         }
@@ -277,24 +294,27 @@ class AnchorViewModel(
     fun startOrResumeTimer() {
         val current = timerState.value
         if (current.isRunning) return
-        val startingSeconds = if (current.remainingSeconds <= 0) {
+        val currentSeconds = _remainingSeconds.value
+        val startingSeconds = if (currentSeconds <= 0) {
             prefsRepository.state.value.selectedPresetMinutes * 60
         } else {
-            current.remainingSeconds
+            currentSeconds
         }
-        val total = if (current.remainingSeconds <= 0 || current.isRestMode) startingSeconds else current.totalSeconds
+        val total = if (currentSeconds <= 0 || current.isRestMode) startingSeconds else current.totalSeconds
         val actualStartSeconds = if (current.isRestMode) {
             prefsRepository.state.value.selectedPresetMinutes * 60
         } else {
             startingSeconds
         }
         val actualTotal = if (current.isRestMode) actualStartSeconds else total
-        timerState.value = AnchorTimerState(
-            isRunning = true,
-            isPaused = false,
-            totalSeconds = actualTotal,
-            remainingSeconds = actualStartSeconds,
-            isRestMode = false,
+        setTimerState(
+            AnchorTimerState(
+                isRunning = true,
+                isPaused = false,
+                totalSeconds = actualTotal,
+                remainingSeconds = actualStartSeconds,
+                isRestMode = false,
+            ),
         )
         prefsRepository.clearBreakTimer()
         prefsRepository.syncActiveTimer(
@@ -313,12 +333,14 @@ class AnchorViewModel(
         val isCustom = coerced !in setOf(25, 45, 90)
         prefsRepository.selectPreset(coerced, isCustom = isCustom)
         val total = coerced * 60
-        timerState.value = AnchorTimerState(
-            isRunning = true,
-            isPaused = false,
-            totalSeconds = total,
-            remainingSeconds = total,
-            isRestMode = false,
+        setTimerState(
+            AnchorTimerState(
+                isRunning = true,
+                isPaused = false,
+                totalSeconds = total,
+                remainingSeconds = total,
+                isRestMode = false,
+            ),
         )
         prefsRepository.clearBreakTimer()
         prefsRepository.syncActiveTimer(
@@ -338,8 +360,8 @@ class AnchorViewModel(
         timerJob?.cancel()
         FocusSoundscapeEngine.stop()
         val current = timerState.value
-        val remaining = prefsRepository.remainingTimerSecondsNow().takeIf { it > 0 } ?: current.remainingSeconds
-        timerState.value = current.copy(isRunning = false, isPaused = true, remainingSeconds = remaining)
+        val remaining = prefsRepository.remainingTimerSecondsNow().takeIf { it > 0 } ?: _remainingSeconds.value
+        setTimerState(current.copy(isRunning = false, isPaused = true, remainingSeconds = remaining))
         prefsRepository.syncActiveTimer(
             isRunning = false,
             isPaused = true,
@@ -356,12 +378,14 @@ class AnchorViewModel(
         prefsRepository.clearBreakTimer()
         prefsRepository.clearActiveTimer()
         val resetSeconds = prefsRepository.state.value.selectedPresetMinutes * 60
-        timerState.value = AnchorTimerState(
-            isRunning = false,
-            isPaused = false,
-            totalSeconds = resetSeconds,
-            remainingSeconds = resetSeconds,
-            isRestMode = false,
+        setTimerState(
+            AnchorTimerState(
+                isRunning = false,
+                isPaused = false,
+                totalSeconds = resetSeconds,
+                remainingSeconds = resetSeconds,
+                isRestMode = false,
+            ),
         )
         syncRhythmOrStopService()
         onSystemSurfacesSync()
@@ -371,12 +395,14 @@ class AnchorViewModel(
         timerJob?.cancel()
         FocusSoundscapeEngine.stop()
         val resetSeconds = prefsRepository.state.value.selectedPresetMinutes * 60
-        timerState.value = AnchorTimerState(
-            isRunning = false,
-            isPaused = false,
-            totalSeconds = resetSeconds,
-            remainingSeconds = resetSeconds,
-            isRestMode = false,
+        setTimerState(
+            AnchorTimerState(
+                isRunning = false,
+                isPaused = false,
+                totalSeconds = resetSeconds,
+                remainingSeconds = resetSeconds,
+                isRestMode = false,
+            ),
         )
         val calmDigest = prefsRepository.consumeHeldNotificationDigest()
         prefsRepository.clearBreakTimer()
@@ -434,12 +460,14 @@ class AnchorViewModel(
                 totalSeconds = restSeconds,
                 remainingSeconds = restSeconds,
             )
-            timerState.value = AnchorTimerState(
-                isRunning = true,
-                isPaused = false,
-                totalSeconds = restSeconds,
-                remainingSeconds = restSeconds,
-                isRestMode = true,
+            setTimerState(
+                AnchorTimerState(
+                    isRunning = true,
+                    isPaused = false,
+                    totalSeconds = restSeconds,
+                    remainingSeconds = restSeconds,
+                    isRestMode = true,
+                ),
             )
             syncRhythmOrStopService()
             onSessionCompletedNotification(duration, interactive.ulyssesPactEnabled, xpAwarded)
@@ -451,12 +479,14 @@ class AnchorViewModel(
             launchCountdownLoop()
         } else {
             val resetSeconds = duration * 60
-            timerState.value = AnchorTimerState(
-                isRunning = false,
-                isPaused = false,
-                totalSeconds = resetSeconds,
-                remainingSeconds = resetSeconds,
-                isRestMode = false,
+            setTimerState(
+                AnchorTimerState(
+                    isRunning = false,
+                    isPaused = false,
+                    totalSeconds = resetSeconds,
+                    remainingSeconds = resetSeconds,
+                    isRestMode = false,
+                ),
             )
             prefsRepository.clearBreakTimer()
             prefsRepository.clearActiveTimer()
@@ -475,12 +505,14 @@ class AnchorViewModel(
         prefsRepository.clearBreakTimer()
         prefsRepository.clearActiveTimer()
         val resetSeconds = prefsRepository.state.value.selectedPresetMinutes * 60
-        timerState.value = AnchorTimerState(
-            isRunning = false,
-            isPaused = false,
-            totalSeconds = resetSeconds,
-            remainingSeconds = resetSeconds,
-            isRestMode = false,
+        setTimerState(
+            AnchorTimerState(
+                isRunning = false,
+                isPaused = false,
+                totalSeconds = resetSeconds,
+                remainingSeconds = resetSeconds,
+                isRestMode = false,
+            ),
         )
         syncRhythmOrStopService()
         onSystemSurfacesSync()
@@ -854,11 +886,13 @@ class AnchorViewModel(
             FocusSoundscapeEngine.stop()
             val calmDigest = prefsRepository.consumeHeldNotificationDigest()
             val resetSeconds = prefsRepository.state.value.selectedPresetMinutes * 60
-            timerState.value = AnchorTimerState(
-                isRunning = false,
-                isPaused = false,
-                totalSeconds = resetSeconds,
-                remainingSeconds = resetSeconds,
+            setTimerState(
+                AnchorTimerState(
+                    isRunning = false,
+                    isPaused = false,
+                    totalSeconds = resetSeconds,
+                    remainingSeconds = resetSeconds,
+                ),
             )
             bannerMessage.value = if (calmDigest != null) {
                 "Session unlocked from overlay · ${calmDigest.summaryText}"

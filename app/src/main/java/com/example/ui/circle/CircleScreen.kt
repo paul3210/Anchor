@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -59,10 +60,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -71,7 +73,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -115,37 +119,26 @@ fun CircleScreen(
     val context = LocalContext.current
     var activeRoom by remember { mutableStateOf<SilentFocusRoom?>(null) }
     var showPaywallSheet by remember { mutableStateOf(false) }
-    var utcNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    val activeSoundscape by FocusSoundscapeEngine.activeSoundscape.collectAsStateWithLifecycle()
-
-    // Live 1-second UTC clock so room cards always show the synced :00 / :30 countdown
-    LaunchedEffect(Unit) {
-        while (true) {
-            utcNowMs = System.currentTimeMillis()
-            delay(1_000L)
-        }
+    val listState = rememberLazyListState()
+    val isScrolled by remember {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 }
     }
-
-    val utcRemainingSeconds = UtcRoomClock.remainingSecondsInCurrentSlot(utcNowMs)
-    val utcWindowLabel = UtcRoomClock.formatCurrentUtcWindow(utcNowMs)
 
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter,
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 600.dp),
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            item {
+            item(key = "circle_header", contentType = "header") {
                 Column {
-                    EditorialBadge(
-                        text = "SHARED PRESENCE · $utcWindowLabel",
-                        dotColor = MaterialTheme.colorScheme.primary,
-                    )
+                    UtcEditorialBadge()
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
                         text = "Accountability Circle",
@@ -161,7 +154,7 @@ fun CircleScreen(
                 }
             }
 
-            item {
+            item(key = "circle_consistency_tier", contentType = "tier_card") {
                 ConsistencyTierCard(
                     currentTier = interactive.consistencyTier,
                     nextTier = interactive.nextConsistencyTier,
@@ -172,7 +165,7 @@ fun CircleScreen(
                 )
             }
 
-            item {
+            item(key = "circle_rooms_header", contentType = "section_header") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -186,24 +179,21 @@ fun CircleScreen(
                         color = MaterialTheme.colorScheme.onBackground,
                         modifier = Modifier.weight(1f),
                     )
-                    Text(
-                        text = "${formatTimerMmSs(utcRemainingSeconds)} left",
-                        style = TabularCaptionStyle.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
+                    UtcRemainingText()
                 }
             }
 
-            items(SilentFocusRoom.curatedRooms, key = { it.id }) { room ->
+            items(
+                items = SilentFocusRoom.curatedRooms,
+                key = { it.id },
+                contentType = { "silent_room_card" },
+            ) { room ->
                 SilentFocusRoomCard(
                     room = room,
-                    utcRemainingSeconds = utcRemainingSeconds,
-                    utcWindowLabel = utcWindowLabel,
                     onJoin = {
                         soundscapeEngine.stop()
-                        val remainingMins = ((utcRemainingSeconds + 59) / 60).coerceAtLeast(1)
+                        val remainingSecs = UtcRoomClock.remainingSecondsInCurrentSlot()
+                        val remainingMins = ((remainingSecs + 59) / 60).coerceAtLeast(1)
                         onJoinRoomFocus(remainingMins)
                         FocusSoundscapeEngine.play(room.defaultSoundscape)
                         activeRoom = room
@@ -211,7 +201,7 @@ fun CircleScreen(
                 )
             }
 
-            item {
+            item(key = "circle_accountability_pact", contentType = "pact_card") {
                 PersonalAccountabilityPactCard(
                     guestFocusId = interactive.guestFocusId,
                     displayName = interactive.displayName,
@@ -253,13 +243,22 @@ fun CircleScreen(
                 )
             }
 
-            item {
+            item(key = "circle_bottom_spacer", contentType = "spacer") {
                 Spacer(modifier = Modifier.height(8.dp))
             }
+        }
+        if (isScrolled) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(AnchorTheme.extendedColors.hairlineBorder.copy(alpha = 0.45f)),
+            )
         }
     }
 
     activeRoom?.let { room ->
+        val activeSoundscape by FocusSoundscapeEngine.activeSoundscape.collectAsStateWithLifecycle()
         SilentRoomOverlayModal(
             room = room,
             userDisplayName = interactive.displayName,
@@ -308,7 +307,7 @@ private fun ConsistencyTierCard(
     streakDays: Int,
     clarityXp: Int,
 ) {
-    val animatedProgress by animateFloatAsState(
+    val animatedProgressState = animateFloatAsState(
         targetValue = progress.coerceIn(0.04f, 1f),
         animationSpec = tween(450),
         label = "tier_progress",
@@ -386,8 +385,12 @@ private fun ConsistencyTierCard(
         ) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(animatedProgress)
+                    .fillMaxWidth()
                     .height(8.dp)
+                    .graphicsLayer {
+                        scaleX = animatedProgressState.value
+                        transformOrigin = TransformOrigin(0f, 0.5f)
+                    }
                     .clip(RoundedCornerShape(100.dp))
                     .background(MaterialTheme.colorScheme.primary),
             )
@@ -438,10 +441,54 @@ private fun ConsistencyTierCard(
 }
 
 @Composable
+private fun rememberUtcNowMs(): Long {
+    val nowMs by produceState(initialValue = System.currentTimeMillis()) {
+        while (true) {
+            delay(1_000L)
+            value = System.currentTimeMillis()
+        }
+    }
+    return nowMs
+}
+
+@Composable
+private fun UtcEditorialBadge() {
+    val utcNowMs = rememberUtcNowMs()
+    EditorialBadge(
+        text = "SHARED PRESENCE · ${UtcRoomClock.formatCurrentUtcWindow(utcNowMs)}",
+        dotColor = MaterialTheme.colorScheme.primary,
+    )
+}
+
+@Composable
+private fun UtcRemainingText() {
+    val utcNowMs = rememberUtcNowMs()
+    Text(
+        text = "${formatTimerMmSs(UtcRoomClock.remainingSecondsInCurrentSlot(utcNowMs))} left",
+        style = TabularCaptionStyle.copy(fontWeight = FontWeight.SemiBold),
+        color = MaterialTheme.colorScheme.primary,
+        maxLines = 1,
+        softWrap = false,
+    )
+}
+
+@Composable
+private fun UtcRoomCountdownLabel(soundscapeDisplayName: String) {
+    val utcNowMs = rememberUtcNowMs()
+    val utcRemainingSeconds = UtcRoomClock.remainingSecondsInCurrentSlot(utcNowMs)
+    val utcWindowLabel = UtcRoomClock.formatCurrentUtcWindow(utcNowMs)
+    Text(
+        text = "${formatTimerMmSs(utcRemainingSeconds)} left ($utcWindowLabel) • $soundscapeDisplayName",
+        style = TabularCaptionStyle,
+        color = AnchorTheme.extendedColors.mutedText,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@Composable
 private fun SilentFocusRoomCard(
     room: SilentFocusRoom,
-    utcRemainingSeconds: Int,
-    utcWindowLabel: String,
     onJoin: () -> Unit,
 ) {
     AnchorCard(contentPadding = PaddingValues(18.dp)) {
@@ -523,13 +570,7 @@ private fun SilentFocusRoomCard(
                     modifier = Modifier.size(16.dp),
                 )
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "${formatTimerMmSs(utcRemainingSeconds)} left ($utcWindowLabel) • ${room.defaultSoundscape.displayName}",
-                    style = TabularCaptionStyle,
-                    color = AnchorTheme.extendedColors.mutedText,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                UtcRoomCountdownLabel(soundscapeDisplayName = room.defaultSoundscape.displayName)
             }
         }
 

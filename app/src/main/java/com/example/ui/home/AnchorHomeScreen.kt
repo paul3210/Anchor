@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -73,6 +74,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -124,7 +126,9 @@ import com.example.ui.AnchorTimerState
 import com.example.ui.AnchorUiState
 import com.example.ui.components.AnchorCard
 import com.example.ui.components.AnchorEmblem
+import com.example.ui.components.CachedAppIcon
 import com.example.ui.components.EditorialBadge
+import kotlinx.coroutines.flow.StateFlow
 import com.example.ui.insights.NeuralSoundscapePlayerCard
 import com.example.ui.model.formatBudgetDuration
 import com.example.ui.model.formatTimerMmSs
@@ -140,6 +144,7 @@ import com.example.ui.theme.TabularMetricStyle
 @Composable
 fun AnchorHomeScreen(
     uiState: AnchorUiState,
+    remainingSecondsFlow: StateFlow<Int>,
     isDarkTheme: Boolean,
     onToggleTheme: () -> Unit,
     onSelectPreset: (minutes: Int, isCustom: Boolean) -> Unit,
@@ -249,20 +254,24 @@ fun AnchorHomeScreen(
     }
 
     val interactive = uiState.interactive
-    val activeFocusSoundscape by FocusSoundscapeEngine.activeSoundscape.collectAsStateWithLifecycle()
+    val listState = rememberLazyListState()
+    val isScrolled by remember {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 }
+    }
 
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter,
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 600.dp),
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item {
+            item(key = "home_header", contentType = "header") {
                 AnchorTopHeader(
                     isDarkTheme = isDarkTheme,
                     isProUnlocked = interactive.isProUnlocked,
@@ -276,7 +285,7 @@ fun AnchorHomeScreen(
             }
 
             if (!isAccessibilityEnabled || !isOverlayGranted) {
-                item {
+                item(key = "home_permissions_banner", contentType = "permissions_banner") {
                     BlockerPermissionsBanner(
                         accessibilityEnabled = isAccessibilityEnabled,
                         overlayGranted = isOverlayGranted,
@@ -292,9 +301,10 @@ fun AnchorHomeScreen(
                 }
             }
 
-            item {
+            item(key = "home_timer_hero", contentType = "timer_hero") {
                 FocusTimerHeroCard(
                     timerState = uiState.timerState,
+                    remainingSecondsFlow = remainingSecondsFlow,
                     sessionIntention = interactive.sessionIntention,
                     selectedPresetMinutes = interactive.selectedPresetMinutes,
                     customDurationMinutes = interactive.customDurationMinutes,
@@ -302,7 +312,6 @@ fun AnchorHomeScreen(
                     ulyssesPactEnabled = interactive.ulyssesPactEnabled,
                     ulyssesFrictionLevel = interactive.ulyssesFrictionLevel,
                     isProUnlocked = interactive.isProUnlocked,
-                    activeSoundscape = activeFocusSoundscape,
                     soundscapeVolume = interactive.soundscapeVolume,
                     autoStartScreenFreeRest = interactive.autoStartScreenFreeRest,
                     onEditIntention = { showIntentionDialog = true },
@@ -330,7 +339,7 @@ fun AnchorHomeScreen(
                 )
             }
 
-            item {
+            item(key = "home_progress_metrics", contentType = "metrics_row") {
                 ProgressMetricsRow(
                     streakDays = interactive.focusIntegrityStreak,
                     clarityXp = interactive.clarityXp,
@@ -343,7 +352,7 @@ fun AnchorHomeScreen(
                 )
             }
 
-            item {
+            item(key = "home_daily_budget", contentType = "budget_card") {
                 DailyBudgetCard(
                     budgetMinutes = uiState.preferences.dailyAttentionBudgetMinutes,
                     usedMinutes = interactive.budgetUsedMinutes,
@@ -354,7 +363,7 @@ fun AnchorHomeScreen(
                 )
             }
 
-            item {
+            item(key = "home_impulse_gateways", contentType = "gateways_card") {
                 ImpulseGatewaysCard(
                     gateways = interactive.gateways,
                     isProUnlocked = interactive.isProUnlocked,
@@ -372,13 +381,24 @@ fun AnchorHomeScreen(
                 )
             }
 
-            item {
-                RecentSessionsCard(sessions = interactive.recentSessions.take(4))
+            item(key = "home_recent_sessions", contentType = "recent_sessions") {
+                val recentFour = remember(interactive.recentSessions) {
+                    interactive.recentSessions.take(4)
+                }
+                RecentSessionsCard(sessions = recentFour)
             }
 
-            item {
+            item(key = "home_bottom_spacer", contentType = "spacer") {
                 Spacer(modifier = Modifier.height(8.dp))
             }
+        }
+        if (isScrolled) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(AnchorTheme.extendedColors.hairlineBorder.copy(alpha = 0.45f)),
+            )
         }
     }
 
@@ -820,6 +840,7 @@ private fun AnchorTopHeader(
 @Composable
 private fun FocusTimerHeroCard(
     timerState: AnchorTimerState,
+    remainingSecondsFlow: StateFlow<Int>,
     sessionIntention: String,
     selectedPresetMinutes: Int,
     customDurationMinutes: Int,
@@ -827,7 +848,6 @@ private fun FocusTimerHeroCard(
     ulyssesPactEnabled: Boolean,
     ulyssesFrictionLevel: UlyssesFrictionLevel,
     isProUnlocked: Boolean,
-    activeSoundscape: FocusSoundscapeOption,
     soundscapeVolume: Float,
     autoStartScreenFreeRest: Boolean,
     onEditIntention: () -> Unit,
@@ -844,24 +864,6 @@ private fun FocusTimerHeroCard(
     onOpenEmergencyBreak: () -> Unit,
     onOpenImpulseLog: () -> Unit,
 ) {
-    val haptic = LocalHapticFeedback.current
-    val rawProgress = if (timerState.isActive) {
-        if (timerState.totalSeconds > 0) {
-            (timerState.totalSeconds - timerState.remainingSeconds).toFloat() / timerState.totalSeconds.toFloat()
-        } else {
-            0f
-        }
-    } else {
-        (selectedPresetMinutes.coerceIn(5, 180) / 180f).coerceIn(0.03f, 1f)
-    }
-    val animatedProgress by animateFloatAsState(
-        targetValue = rawProgress.coerceIn(0f, 1f),
-        animationSpec = tween(if (timerState.isActive) 400 else 140),
-        label = "focus_ring_progress",
-    )
-    var lastDialMinutes by remember(selectedPresetMinutes) { mutableIntStateOf(selectedPresetMinutes) }
-
-    val trackColor = AnchorTheme.extendedColors.hairlineBorder
     val progressColor = MaterialTheme.colorScheme.primary
     val accentDot = AnchorTheme.extendedColors.alertAccent
 
@@ -924,97 +926,13 @@ private fun FocusTimerHeroCard(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            Box(
-                modifier = Modifier
-                    .size(156.dp)
-                    .pointerInput(timerState.isActive) {
-                        if (timerState.isActive) return@pointerInput
-                        val cx = size.width / 2f
-                        val cy = size.height / 2f
-                        val updateFromOffset: (Offset) -> Unit = { pos ->
-                            val angleRad = atan2((pos.y - cy).toDouble(), (pos.x - cx).toDouble())
-                            var deg = Math.toDegrees(angleRad) + 90.0
-                            if (deg < 0.0) deg += 360.0
-                            val rawMins = (deg / 360.0) * 180.0
-                            val snapped = ((rawMins / 5.0).roundToInt() * 5).coerceIn(5, 180)
-                            if (snapped != lastDialMinutes) {
-                                lastDialMinutes = snapped
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSelectPreset(snapped, snapped !in setOf(25, 45, 90))
-                            }
-                        }
-                        detectDragGestures(
-                            onDragStart = { startOffset -> updateFromOffset(startOffset) },
-                            onDrag = { change, _ ->
-                                change.consume()
-                                updateFromOffset(change.position)
-                            },
-                        )
-                    }
-                    .testTag("focus_timer_dial"),
-                contentAlignment = Alignment.Center,
-            ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val strokePx = 7.dp.toPx()
-                    val inset = strokePx / 2f
-                    val arcSize = Size(size.width - strokePx, size.height - strokePx)
-                    drawArc(
-                        color = trackColor,
-                        startAngle = 0f,
-                        sweepAngle = 360f,
-                        useCenter = false,
-                        topLeft = Offset(inset, inset),
-                        size = arcSize,
-                        style = Stroke(width = strokePx, cap = StrokeCap.Round),
-                    )
-                    if (animatedProgress > 0.001f) {
-                        drawArc(
-                            color = if (ulyssesPactEnabled && timerState.isRunning && !timerState.isRestMode) {
-                                accentDot
-                            } else {
-                                progressColor
-                            },
-                            startAngle = -90f,
-                            sweepAngle = animatedProgress * 360f,
-                            useCenter = false,
-                            topLeft = Offset(inset, inset),
-                            size = arcSize,
-                            style = Stroke(width = strokePx, cap = StrokeCap.Round),
-                        )
-                    }
-                    if (!timerState.isActive) {
-                        val radius = (size.width - strokePx) / 2f
-                        val thetaRad = Math.toRadians((-90f + animatedProgress * 360f).toDouble())
-                        val thumbX = (size.width / 2f) + (radius * cos(thetaRad)).toFloat()
-                        val thumbY = (size.height / 2f) + (radius * sin(thetaRad)).toFloat()
-                        drawCircle(
-                            color = accentDot,
-                            radius = 6.dp.toPx(),
-                            center = Offset(thumbX, thumbY),
-                        )
-                    }
-                }
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = formatTimerMmSs(timerState.remainingSeconds),
-                        style = TabularDisplayStyle,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.testTag("focus_timer_readout"),
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = when {
-                            timerState.isRestMode -> "Rest your eyes"
-                            timerState.isRunning && ulyssesPactEnabled -> "Boundary held"
-                            timerState.isRunning -> "Stay anchored"
-                            timerState.isPaused -> "Paused"
-                            else -> "Drag dial · Deep Focus"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = AnchorTheme.extendedColors.mutedText,
-                    )
-                }
-            }
+            FocusTimerDialLeaf(
+                timerState = timerState,
+                remainingSecondsFlow = remainingSecondsFlow,
+                selectedPresetMinutes = selectedPresetMinutes,
+                ulyssesPactEnabled = ulyssesPactEnabled,
+                onSelectPreset = onSelectPreset,
+            )
 
             Spacer(modifier = Modifier.height(10.dp))
 
@@ -1195,7 +1113,6 @@ private fun FocusTimerHeroCard(
             Spacer(modifier = Modifier.height(10.dp))
 
             FocusSoundscapeSelectorRow(
-                activeSoundscape = activeSoundscape,
                 soundscapeVolume = soundscapeVolume,
                 isProUnlocked = isProUnlocked,
                 onSelectSoundscape = onSelectSoundscape,
@@ -1356,14 +1273,142 @@ private fun FocusTimerHeroCard(
     }
 }
 
+/**
+ * Leaf composable that isolates the 1-second countdown Flow and animated ring draw-phase reads
+ * so ticking every second never recomposes FocusTimerHeroCard, Ulysses Pact, or Soundscape controls.
+ */
+@Composable
+private fun FocusTimerDialLeaf(
+    timerState: AnchorTimerState,
+    remainingSecondsFlow: StateFlow<Int>,
+    selectedPresetMinutes: Int,
+    ulyssesPactEnabled: Boolean,
+    onSelectPreset: (minutes: Int, isCustom: Boolean) -> Unit,
+) {
+    val haptic = LocalHapticFeedback.current
+    val remainingSeconds by remainingSecondsFlow.collectAsStateWithLifecycle()
+    val rawProgress = if (timerState.isActive) {
+        if (timerState.totalSeconds > 0) {
+            (timerState.totalSeconds - remainingSeconds).toFloat() / timerState.totalSeconds.toFloat()
+        } else {
+            0f
+        }
+    } else {
+        (selectedPresetMinutes.coerceIn(5, 180) / 180f).coerceIn(0.03f, 1f)
+    }
+    val animatedProgressState = animateFloatAsState(
+        targetValue = rawProgress.coerceIn(0f, 1f),
+        animationSpec = tween(if (timerState.isActive) 400 else 140),
+        label = "focus_ring_progress",
+    )
+    var lastDialMinutes by remember(selectedPresetMinutes) { mutableIntStateOf(selectedPresetMinutes) }
+
+    val trackColor = AnchorTheme.extendedColors.hairlineBorder
+    val progressColor = MaterialTheme.colorScheme.primary
+    val accentDot = AnchorTheme.extendedColors.alertAccent
+
+    Box(
+        modifier = Modifier
+            .size(156.dp)
+            .pointerInput(timerState.isActive) {
+                if (timerState.isActive) return@pointerInput
+                val cx = size.width / 2f
+                val cy = size.height / 2f
+                val updateFromOffset: (Offset) -> Unit = { pos ->
+                    val angleRad = atan2((pos.y - cy).toDouble(), (pos.x - cx).toDouble())
+                    var deg = Math.toDegrees(angleRad) + 90.0
+                    if (deg < 0.0) deg += 360.0
+                    val rawMins = (deg / 360.0) * 180.0
+                    val snapped = ((rawMins / 5.0).roundToInt() * 5).coerceIn(5, 180)
+                    if (snapped != lastDialMinutes) {
+                        lastDialMinutes = snapped
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelectPreset(snapped, snapped !in setOf(25, 45, 90))
+                    }
+                }
+                detectDragGestures(
+                    onDragStart = { startOffset -> updateFromOffset(startOffset) },
+                    onDrag = { change, _ ->
+                        change.consume()
+                        updateFromOffset(change.position)
+                    },
+                )
+            }
+            .testTag("focus_timer_dial"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val progress = animatedProgressState.value
+            val strokePx = 7.dp.toPx()
+            val inset = strokePx / 2f
+            val arcSize = Size(size.width - strokePx, size.height - strokePx)
+            drawArc(
+                color = trackColor,
+                startAngle = 0f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = Offset(inset, inset),
+                size = arcSize,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round),
+            )
+            if (progress > 0.001f) {
+                drawArc(
+                    color = if (ulyssesPactEnabled && timerState.isRunning && !timerState.isRestMode) {
+                        accentDot
+                    } else {
+                        progressColor
+                    },
+                    startAngle = -90f,
+                    sweepAngle = progress * 360f,
+                    useCenter = false,
+                    topLeft = Offset(inset, inset),
+                    size = arcSize,
+                    style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                )
+            }
+            if (!timerState.isActive) {
+                val radius = (size.width - strokePx) / 2f
+                val thetaRad = Math.toRadians((-90f + progress * 360f).toDouble())
+                val thumbX = (size.width / 2f) + (radius * cos(thetaRad)).toFloat()
+                val thumbY = (size.height / 2f) + (radius * sin(thetaRad)).toFloat()
+                drawCircle(
+                    color = accentDot,
+                    radius = 6.dp.toPx(),
+                    center = Offset(thumbX, thumbY),
+                )
+            }
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = formatTimerMmSs(remainingSeconds),
+                style = TabularDisplayStyle,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.testTag("focus_timer_readout"),
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = when {
+                    timerState.isRestMode -> "Rest your eyes"
+                    timerState.isRunning && ulyssesPactEnabled -> "Boundary held"
+                    timerState.isRunning -> "Stay anchored"
+                    timerState.isPaused -> "Paused"
+                    else -> "Drag dial · Deep Focus"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = AnchorTheme.extendedColors.mutedText,
+            )
+        }
+    }
+}
+
 @Composable
 private fun FocusSoundscapeSelectorRow(
-    activeSoundscape: FocusSoundscapeOption,
     soundscapeVolume: Float,
     isProUnlocked: Boolean,
     onSelectSoundscape: (FocusSoundscapeOption) -> Unit,
     onSoundscapeVolumeChange: (Float) -> Unit,
 ) {
+    val activeSoundscape by FocusSoundscapeEngine.activeSoundscape.collectAsStateWithLifecycle()
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1915,14 +1960,6 @@ private fun GatewayItemCard(
     onEditLimit: () -> Unit,
     onRemove: () -> Unit,
 ) {
-    val context = LocalContext.current
-    val appIcon = remember(gateway.packageName, gateway.appName) {
-        InstalledAppsHelper.loadAppIconBitmap(
-            context = context,
-            packageName = gateway.packageName,
-            appName = gateway.appName,
-        )
-    }
     val ratio = if (gateway.opensLimit > 0) {
         gateway.opensUsed.toFloat() / gateway.opensLimit.toFloat()
     } else {
@@ -1944,33 +1981,12 @@ private fun GatewayItemCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (appIcon != null) {
-                    Image(
-                        bitmap = appIcon,
-                        contentDescription = "${gateway.appName} icon",
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(10.dp)),
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.primaryContainer)
-                            .border(
-                                BorderStroke(1.dp, AnchorTheme.extendedColors.hairlineBorder),
-                                RoundedCornerShape(10.dp),
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = gateway.appName.take(1).uppercase(),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                }
+                CachedAppIcon(
+                    packageName = gateway.packageName,
+                    appName = gateway.appName,
+                    size = 36.dp,
+                    cornerRadius = 10.dp,
+                )
 
                 Spacer(modifier = Modifier.width(10.dp))
 
