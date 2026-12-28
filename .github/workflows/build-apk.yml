@@ -1,4 +1,4 @@
-name: Build Anchor APK
+name: Build Anchor Release
 
 on:
   push:
@@ -8,6 +8,11 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+      RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+      RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+      RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
 
     steps:
       - name: Checkout repository
@@ -23,17 +28,30 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Generate debug keystore if missing
+      - name: Verify Secrets & Decode Keystore
         run: |
-          if [ ! -f debug.keystore ]; then
-            keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          if [ -z "$RELEASE_KEYSTORE_BASE64" ]; then
+            echo "ERROR: RELEASE_KEYSTORE_BASE64 secret is empty!" && exit 1
           fi
+          echo "$RELEASE_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > app/anchor-release.jks
+          keytool -list -keystore app/anchor-release.jks -storepass "$RELEASE_KEYSTORE_PASSWORD" -alias "$RELEASE_KEY_ALIAS"
 
-      - name: Build Debug APK
-        run: ./gradlew assembleDebug
+      - name: Build Signed Release AAB & APK
+        run: ./gradlew bundleRelease assembleRelease
 
-      - name: Upload APK Artifact
+      - name: Verify APK Signature
+        run: |
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" | sort -V | tail -n 1)
+          "$APKSIGNER" verify --print-certs app/build/outputs/apk/release/app-release.apk
+
+      - name: Upload Signed Release AAB (Google Play)
         uses: actions/upload-artifact@v4
         with:
-          name: anchor-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: anchor-release-aab
+          path: app/build/outputs/bundle/release/app-release.aab
+
+      - name: Upload Signed Release APK (Galaxy Store & OPPO)
+        uses: actions/upload-artifact@v4
+        with:
+          name: anchor-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
