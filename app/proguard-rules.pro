@@ -24,3 +24,15 @@
 # Keep Room generated database & entity constructors
 -keep class * extends androidx.room.RoomDatabase { <init>(); }
 -keep @androidx.room.Entity class * { *; }
+
+# Google Play Billing
+-keep class com.android.billingclient.** { *; }
+-dontwarn com.android.billingclient.**
+
+# Google Mobile Ads
+-keep class com.google.android.gms.ads.** { *; }
+
+# Credential Manager and Google ID (dependencies are currently commented out;
+# these rules take effect when you enable them)
+-keep class androidx.credentials.** { *; }
+-keep class com.google.android.libraries.identity.googleid.** { *; }
