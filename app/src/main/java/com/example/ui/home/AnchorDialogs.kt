@@ -77,7 +77,8 @@ import com.example.data.apps.LaunchableAppInfo
 import com.example.data.local.GatewayScheduleScope
 import com.example.data.local.ImpulseGatewayItem
 import com.example.data.local.UlyssesFrictionLevel
-import com.example.monetization.BillingManager
+import com.example.monetization.AdStatus
+import com.example.monetization.AnchorBillingManager
 import com.example.monetization.BillingUiState
 import com.example.monetization.MonetizationLocator
 import com.example.monetization.ProPlanOption
@@ -1290,9 +1291,9 @@ fun AnchorProPaywallSheetContent(
     } else {
         remember { BillingUiState() }
     }
-    val plans = billingUiState.plans.ifEmpty { BillingManager.defaultPlans() }
-    var selectedBasePlanId by remember { mutableStateOf(BillingManager.BASE_PLAN_YEARLY) }
-    val selectedPlan = plans.firstOrNull { it.basePlanId == selectedBasePlanId } ?: plans.first()
+    val plans = billingUiState.plans
+    var selectedBasePlanId by remember { mutableStateOf(AnchorBillingManager.PRODUCT_YEARLY) }
+    val selectedPlan = plans.firstOrNull { it.productId == selectedBasePlanId } ?: plans.first()
 
     Column(
         modifier = Modifier
@@ -1346,14 +1347,18 @@ fun AnchorProPaywallSheetContent(
             plans.forEach { plan ->
                 PaywallWeeklyPlanCard(
                     plan = plan,
-                    selected = plan.basePlanId == selectedPlan.basePlanId,
-                    onClick = { selectedBasePlanId = plan.basePlanId },
-                    testTag = "paywall_plan_${plan.basePlanId}",
+                    selected = plan.productId == selectedPlan.productId,
+                    onClick = { selectedBasePlanId = plan.productId },
+                    testTag = "paywall_plan_${plan.productId}",
                 )
             }
         }
 
-        if (!billingUiState.statusMessage.isNullOrBlank()) {
+        val paywallMessage = billingUiState.statusMessage
+            ?: AnchorBillingManager.NO_PRICING_MESSAGE.takeIf {
+                !billingUiState.isQuerying && !billingUiState.hasLivePricing
+            }
+        if (paywallMessage != null) {
             Spacer(modifier = Modifier.height(12.dp))
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -1362,7 +1367,7 @@ fun AnchorProPaywallSheetContent(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
-                    text = billingUiState.statusMessage.orEmpty(),
+                    text = paywallMessage,
                     style = MaterialTheme.typography.bodySmall,
                     color = AnchorTheme.extendedColors.mutedText,
                     textAlign = TextAlign.Center,
@@ -1385,7 +1390,7 @@ fun AnchorProPaywallSheetContent(
                 onClick = {
                     billingManager?.launchPurchaseFlow(
                         activity = context.findActivity(),
-                        basePlanId = selectedPlan.basePlanId,
+                        productId = selectedPlan.productId,
                     )
                 },
                 testTag = "paywall_subscribe_button",
@@ -1625,29 +1630,12 @@ fun StreakShieldDialog(
     onOpenPaywall: () -> Unit = {},
 ) {
     val context = LocalContext.current
-    var watchingClip by remember { mutableStateOf(false) }
-    var secondsLeft by remember { mutableIntStateOf(30) }
+    val adManager = MonetizationLocator.adManager
+    val adStatus = adManager?.status?.collectAsStateWithLifecycle()?.value ?: AdStatus.UNAVAILABLE
+    val needsRestore = shieldsRemaining < shieldsTotal
 
     LaunchedEffect(isProUnlocked) {
-        if (!isProUnlocked) {
-            MonetizationLocator.rewardedAdManager?.initializeAsync(isProUnlocked = false)
-        }
-    }
-
-    LaunchedEffect(watchingClip) {
-        if (watchingClip && secondsLeft > 0) {
-            while (secondsLeft > 0) {
-                delay(1_000L)
-                secondsLeft = (secondsLeft - 1).coerceAtLeast(0)
-            }
-        }
-    }
-
-    val needsRestore = shieldsRemaining < shieldsTotal
-    val canClaim = when {
-        isProUnlocked -> needsRestore
-        !canRestoreWithAd -> false
-        else -> watchingClip && secondsLeft == 0
+        if (!isProUnlocked) adManager?.load()
     }
 
     AlertDialog(
@@ -1743,14 +1731,18 @@ fun StreakShieldDialog(
                                 )
                             }
 
-                            !watchingClip -> {
+                            else -> {
                                 EditorialBadge(
-                                    text = "VOLUNTARY REWARDED CLIP",
+                                    text = "VOLUNTARY REWARDED AD",
                                     dotColor = AnchorTheme.extendedColors.alertAccent,
                                 )
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
-                                    text = "Free users can restore 1 shield per week by watching an optional short clip.",
+                                    text = if (adStatus == AdStatus.UNAVAILABLE) {
+                                        "No ad is available right now. Check your connection and retry."
+                                    } else {
+                                        "Free users can restore 1 shield per week by watching an optional ad."
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = AnchorTheme.extendedColors.mutedText,
                                     textAlign = TextAlign.Center,
@@ -1758,18 +1750,16 @@ fun StreakShieldDialog(
                                 Spacer(modifier = Modifier.height(10.dp))
                                 OutlinedButton(
                                     onClick = {
-                                        val adManager = MonetizationLocator.rewardedAdManager
-                                        if (adManager != null) {
-                                            adManager.showRewardedOrFallback(
+                                        if (adStatus == AdStatus.READY) {
+                                            adManager?.show(
                                                 activity = context.findActivity(),
                                                 onRewardEarned = { onRestoreWithShield(true) },
-                                                onFallbackCountdown = { watchingClip = true },
                                             )
                                         } else {
-                                            watchingClip = true
+                                            adManager?.load()
                                         }
                                     },
-                                    enabled = needsRestore,
+                                    enabled = needsRestore && adStatus != AdStatus.LOADING,
                                     shape = RoundedCornerShape(100.dp),
                                     border = BorderStroke(1.dp, AnchorTheme.extendedColors.hairlineBorder),
                                     modifier = Modifier
@@ -1782,53 +1772,15 @@ fun StreakShieldDialog(
                                         modifier = Modifier.size(18.dp),
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(if (needsRestore) "Watch Short Clip" else "Shields Full")
+                                    Text(
+                                        when {
+                                            !needsRestore -> "Shields Full"
+                                            adStatus == AdStatus.READY -> "Watch Ad to Restore Shield"
+                                            adStatus == AdStatus.LOADING -> "Loading Ad..."
+                                            else -> "Retry Ad"
+                                        },
+                                    )
                                 }
-                                Spacer(modifier = Modifier.height(6.dp))
-                                SubtleAnchorProLink(
-                                    onClick = {
-                                        onDismiss()
-                                        onOpenPaywall()
-                                    },
-                                    testTag = "streak_shield_pro_link",
-                                )
-                            }
-
-                            else -> {
-                                EditorialBadge(
-                                    text = "COOLING-OFF PREVIEW",
-                                    dotColor = AnchorTheme.extendedColors.alertAccent,
-                                )
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Text(
-                                    text = "00:%02d".format(secondsLeft),
-                                    style = TabularMetricStyle,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Spacer(modifier = Modifier.height(8.dp))
-                                LinearProgressIndicator(
-                                    progress = { (30 - secondsLeft) / 30f },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(6.dp)
-                                        .clip(RoundedCornerShape(100.dp)),
-                                    color = MaterialTheme.colorScheme.primary,
-                                    trackColor = AnchorTheme.extendedColors.hairlineBorder,
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = if (secondsLeft > 0) {
-                                        "Short preview playing..."
-                                    } else {
-                                        "Reward unlocked! Ready to restore."
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (secondsLeft > 0) {
-                                        AnchorTheme.extendedColors.mutedText
-                                    } else {
-                                        MaterialTheme.colorScheme.primary
-                                    },
-                                )
                                 Spacer(modifier = Modifier.height(6.dp))
                                 SubtleAnchorProLink(
                                     onClick = {
@@ -1844,19 +1796,14 @@ fun StreakShieldDialog(
             }
         },
         confirmButton = {
-            TextButton(
-                onClick = { onRestoreWithShield(!isProUnlocked) },
-                enabled = canClaim,
-                modifier = Modifier.testTag("restore_streak_button"),
-            ) {
-                Text(
-                    text = if (isProUnlocked) "Restore Shield (Pro)" else "Restore Shield",
-                    color = if (canClaim) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        AnchorTheme.extendedColors.mutedText.copy(alpha = 0.5f)
-                    },
-                )
+            if (isProUnlocked) {
+                TextButton(
+                    onClick = { onRestoreWithShield(false) },
+                    enabled = needsRestore,
+                    modifier = Modifier.testTag("restore_streak_button"),
+                ) {
+                    Text("Restore Shield (Pro)")
+                }
             }
         },
         dismissButton = {

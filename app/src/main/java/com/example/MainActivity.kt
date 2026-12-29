@@ -46,8 +46,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         DoomscrollNotifier.ensureChannels(applicationContext)
-        appContainer = AnchorAppContainer(applicationContext)
-        appContainer.billingManager.startConnection()
+        appContainer = AnchorAppContainer.get(applicationContext)
         AnchorAutomationScheduler.syncSchedules(applicationContext)
         AnchorWidgetProvider.refreshAllWidgets(applicationContext)
 
@@ -164,7 +163,7 @@ class MainActivity : ComponentActivity() {
                                     onAddGatewaysBatch = viewModel::addImpulseGatewaysBatch,
                                     onUpdateGatewaySettings = viewModel::updateGatewaySettings,
                                     onRemoveGateway = viewModel::removeImpulseGateway,
-                                    onSetProUnlocked = viewModel::setProUnlocked,
+                                    onSetProUnlocked = {},
                                     onRestoreStreakShield = viewModel::restoreStreakShield,
                                     onToggleRhythm = viewModel::toggleRhythmEnabled,
                                     onUpdateRhythmDays = viewModel::updateRhythmDays,
@@ -230,11 +229,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        // Restores or revokes Pro on launch and whenever the user returns.
+        appContainer.billingManager.startConnection()
+    }
+
     override fun onDestroy() {
         FocusSoundscapeEngine.stopImmediate()
         if (::appContainer.isInitialized) {
             appContainer.soundscapeEngine.stop()
-            appContainer.billingManager.endConnection()
         }
         super.onDestroy()
     }

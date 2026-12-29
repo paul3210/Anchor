@@ -702,7 +702,6 @@ fun AnchorHomeScreen(
                 onToggleAutoStartRest = onToggleAutoStartRest,
                 onToggleSundayDigest = onToggleSundayDigest,
                 onPreviewSundayDigest = onPreviewSundayDigest,
-                onToggleSimulatePro = onSetProUnlocked,
             )
         }
     }

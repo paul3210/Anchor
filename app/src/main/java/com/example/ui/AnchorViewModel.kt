@@ -4,8 +4,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.audio.FocusSoundscapeEngine
-import com.example.data.auth.AuthRepository
-import com.example.data.auth.SimulatedGoogleAuthRepository
 import com.example.data.local.AnchorInteractiveState
 import com.example.data.local.AnchorPrefsRepository
 import com.example.data.local.AnchorUserPreferences
@@ -18,7 +16,6 @@ import com.example.data.local.UlyssesFrictionLevel
 import com.example.data.local.entity.AttentionRhythmEntity
 import com.example.data.local.entity.TriggerLogEntity
 import com.example.data.repository.AnchorRepository
-import com.example.monetization.MonetizationLocator
 import com.example.ui.overlays.ActiveInterceptionOverlay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -70,7 +67,6 @@ data class AnchorUiState(
 class AnchorViewModel(
     private val repository: AnchorRepository,
     private val prefsRepository: AnchorPrefsRepository,
-    private val authRepository: AuthRepository = SimulatedGoogleAuthRepository(),
     private val onStartUlyssesService: () -> Unit = {},
     private val onStartRhythmService: (String) -> Unit = {},
     private val onStopFocusService: () -> Unit = {},
@@ -99,8 +95,6 @@ class AnchorViewModel(
     private val sessionCompletedCalmDigest = MutableStateFlow<CalmDigestSummary?>(null)
     private val _activeOverlay = MutableStateFlow<ActiveInterceptionOverlay?>(null)
     val activeOverlay: StateFlow<ActiveInterceptionOverlay?> = _activeOverlay
-    private val _isAuthBusy = MutableStateFlow(false)
-    val isAuthBusy: StateFlow<Boolean> = _isAuthBusy
     private val isSeeded = MutableStateFlow(false)
     private var timerJob: Job? = null
 
@@ -625,16 +619,6 @@ class AnchorViewModel(
         prefsRepository.removeGateway(gatewayId)
     }
 
-    fun setProUnlocked(unlocked: Boolean) {
-        prefsRepository.setProUnlocked(unlocked)
-        MonetizationLocator.rewardedAdManager?.updateProStatus(unlocked)
-        bannerMessage.value = if (unlocked) {
-            "Anchor Pro unlocked (preview toggle)"
-        } else {
-            "Returned to Free tier (3-app cap)"
-        }
-    }
-
     fun restoreStreakShield(viaAd: Boolean = false) {
         val restored = prefsRepository.restoreStreakWithShield(viaAd = viaAd)
         bannerMessage.value = if (restored) {
@@ -791,32 +775,6 @@ class AnchorViewModel(
     fun updateDisplayName(newName: String) {
         prefsRepository.updateDisplayName(newName)
         bannerMessage.value = "Display name updated"
-    }
-
-    fun linkWithGoogle() {
-        if (_isAuthBusy.value) return
-        _isAuthBusy.value = true
-        viewModelScope.launch {
-            val result = authRepository.linkWithGoogle(prefsRepository.state.value.displayName)
-            result.onSuccess { profile ->
-                prefsRepository.linkGoogleAccount(profile.displayName, profile.email)
-                bannerMessage.value = "Linked ${profile.email} — progress preserved"
-            }.onFailure {
-                bannerMessage.value = "Unable to link Google account right now"
-            }
-            _isAuthBusy.value = false
-        }
-    }
-
-    fun signOutGoogleAccount() {
-        if (_isAuthBusy.value) return
-        _isAuthBusy.value = true
-        viewModelScope.launch {
-            authRepository.signOut()
-            prefsRepository.signOutGoogleAccount()
-            bannerMessage.value = "Signed out — local Guest progress preserved"
-            _isAuthBusy.value = false
-        }
     }
 
     fun recordPartnerInviteSent() {

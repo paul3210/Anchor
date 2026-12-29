@@ -53,7 +53,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.audio.SoundscapeEngine
 import com.example.audio.SoundscapeTrack
+import com.example.monetization.AdStatus
 import com.example.monetization.MonetizationLocator
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.monetization.findActivity
 import com.example.ui.components.AnchorCard
 import com.example.ui.components.EditorialBadge
@@ -77,7 +79,10 @@ fun NeuralSoundscapePlayerCard(
 ) {
     var selectedTrack by remember { mutableStateOf(SoundscapeTrack.BROWN_NOISE) }
     var isPlaying by remember { mutableStateOf(false) }
-    var freeUnlockedRemainingSeconds by remember { mutableIntStateOf(0) }
+    val unlockedUntil = MonetizationLocator.adManager
+        ?.soundscapeUnlockedUntil?.collectAsStateWithLifecycle()?.value ?: 0L
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    val freeUnlockedRemainingSeconds = ((unlockedUntil - nowMs).coerceAtLeast(0L) / 1000L).toInt()
     var showSponsorDialog by remember { mutableStateOf(false) }
 
     // Stop audio cleanly if card leaves composition
@@ -87,17 +92,16 @@ fun NeuralSoundscapePlayerCard(
         }
     }
 
-    // 10-minute countdown timer for free unlocked sessions
-    LaunchedEffect(isPlaying, isProUnlocked) {
-        if (isPlaying && !isProUnlocked) {
-            while (isPlaying && freeUnlockedRemainingSeconds > 0) {
-                delay(1_000L)
-                freeUnlockedRemainingSeconds = (freeUnlockedRemainingSeconds - 1).coerceAtLeast(0)
-            }
-            if (freeUnlockedRemainingSeconds == 0 && !isProUnlocked) {
-                isPlaying = false
-                soundscapeEngine.stop()
-            }
+    // Tracks the 24-hour pass and stops audio when it expires.
+    LaunchedEffect(unlockedUntil, isProUnlocked) {
+        nowMs = System.currentTimeMillis()
+        while (nowMs < unlockedUntil) {
+            delay(1_000L)
+            nowMs = System.currentTimeMillis()
+        }
+        if (!isProUnlocked && isPlaying) {
+            isPlaying = false
+            soundscapeEngine.stop()
         }
     }
 
@@ -172,9 +176,9 @@ fun NeuralSoundscapePlayerCard(
                     text = if (isProUnlocked) {
                         "PRO"
                     } else if (freeUnlockedRemainingSeconds > 0) {
-                        formatTimerMmSs(freeUnlockedRemainingSeconds)
+                        formatPass(freeUnlockedRemainingSeconds)
                     } else {
-                        "10:00"
+                        "LOCKED"
                     },
                     style = TabularCaptionStyle.copy(fontWeight = FontWeight.Medium),
                     color = if (isProUnlocked) {
@@ -279,8 +283,8 @@ fun NeuralSoundscapePlayerCard(
                     text = when {
                         isPlaying -> "Pause ${selectedTrack.title}"
                         isProUnlocked -> "Play ${selectedTrack.title} · Unlimited"
-                        freeUnlockedRemainingSeconds > 0 -> "Resume ${selectedTrack.title} (${formatTimerMmSs(freeUnlockedRemainingSeconds)})"
-                        else -> "Play ${selectedTrack.title} (10m)"
+                        freeUnlockedRemainingSeconds > 0 -> "Play ${selectedTrack.title} (${formatPass(freeUnlockedRemainingSeconds)} left)"
+                        else -> "Unlock ${selectedTrack.title}"
                     },
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onPrimary,
@@ -295,7 +299,6 @@ fun NeuralSoundscapePlayerCard(
             onDismiss = { showSponsorDialog = false },
             onUnlocked = {
                 showSponsorDialog = false
-                freeUnlockedRemainingSeconds = 10 * 60
                 isPlaying = true
                 soundscapeEngine.play(selectedTrack)
             },
@@ -315,23 +318,12 @@ private fun SoundscapeSponsorUnlockDialog(
     onOpenPaywall: () -> Unit,
 ) {
     val context = LocalContext.current
-    var clipStarted by remember { mutableStateOf(false) }
-    var secondsLeft by remember { mutableIntStateOf(30) }
+    val adManager = MonetizationLocator.adManager
+    val adStatus = adManager?.status?.collectAsStateWithLifecycle()?.value ?: AdStatus.UNAVAILABLE
 
     LaunchedEffect(Unit) {
-        MonetizationLocator.rewardedAdManager?.initializeAsync(isProUnlocked = false)
+        adManager?.load()
     }
-
-    LaunchedEffect(clipStarted) {
-        if (clipStarted && secondsLeft > 0) {
-            while (secondsLeft > 0) {
-                delay(1_000L)
-                secondsLeft = (secondsLeft - 1).coerceAtLeast(0)
-            }
-        }
-    }
-
-    val readyToPlay = clipStarted && secondsLeft == 0
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -360,7 +352,7 @@ private fun SoundscapeSponsorUnlockDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    text = "Watch a 30s sponsor clip to unlock a 10-minute Neural Reset Soundscape.",
+                    text = "Watch a short ad to unlock all Neural Reset Soundscapes for 24 hours.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = AnchorTheme.extendedColors.mutedText,
                     textAlign = TextAlign.Center,
@@ -372,59 +364,41 @@ private fun SoundscapeSponsorUnlockDialog(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         EditorialBadge(
-                            text = "VOLUNTARY REWARDED CLIP",
+                            text = "VOLUNTARY REWARDED AD",
                             dotColor = AnchorTheme.extendedColors.alertAccent,
                         )
                         Spacer(modifier = Modifier.height(10.dp))
-                        if (!clipStarted) {
-                            OutlinedButton(
-                                onClick = {
-                                    val adManager = MonetizationLocator.rewardedAdManager
-                                    if (adManager != null) {
-                                        adManager.showRewardedOrFallback(
-                                            activity = context.findActivity(),
-                                            onRewardEarned = onUnlocked,
-                                            onFallbackCountdown = { clipStarted = true },
-                                        )
-                                    } else {
-                                        clipStarted = true
-                                    }
+                        OutlinedButton(
+                            onClick = {
+                                if (adStatus == AdStatus.READY) {
+                                    adManager?.show(
+                                        activity = context.findActivity(),
+                                        onRewardEarned = { adManager.grantSoundscapeDayPass() },
+                                        onClosedAfterReward = onUnlocked,
+                                    )
+                                } else {
+                                    adManager?.load()
+                                }
+                            },
+                            enabled = adStatus != AdStatus.LOADING,
+                            shape = RoundedCornerShape(100.dp),
+                            border = BorderStroke(1.dp, AnchorTheme.extendedColors.hairlineBorder),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("start_soundscape_clip_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.PlayCircle,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                when (adStatus) {
+                                    AdStatus.READY -> "Unlock 24h Free"
+                                    AdStatus.LOADING -> "Loading Ad..."
+                                    else -> "No ad yet. Retry"
                                 },
-                                shape = RoundedCornerShape(100.dp),
-                                border = BorderStroke(1.dp, AnchorTheme.extendedColors.hairlineBorder),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("start_soundscape_clip_button"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.PlayCircle,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Watch 30s Clip")
-                            }
-                        } else {
-                            Text(
-                                text = "00:%02d".format(secondsLeft),
-                                style = TabularMetricStyle,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            LinearProgressIndicator(
-                                progress = { (30 - secondsLeft) / 30f },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(6.dp)
-                                    .clip(RoundedCornerShape(100.dp)),
-                                color = MaterialTheme.colorScheme.primary,
-                                trackColor = AnchorTheme.extendedColors.hairlineBorder,
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = if (secondsLeft > 0) "Playing calm preview..." else "Unlocked! Ready for 10 minutes.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (secondsLeft > 0) AnchorTheme.extendedColors.mutedText else MaterialTheme.colorScheme.primary,
                             )
                         }
                     }
@@ -436,18 +410,7 @@ private fun SoundscapeSponsorUnlockDialog(
                 )
             }
         },
-        confirmButton = {
-            TextButton(
-                onClick = onUnlocked,
-                enabled = readyToPlay,
-                modifier = Modifier.testTag("soundscape_unlock_confirm_button"),
-            ) {
-                Text(
-                    text = "Start 10m Audio",
-                    color = if (readyToPlay) MaterialTheme.colorScheme.primary else AnchorTheme.extendedColors.mutedText.copy(alpha = 0.5f),
-                )
-            }
-        },
+        confirmButton = {},
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text("Cancel", color = AnchorTheme.extendedColors.mutedText)
@@ -455,3 +418,6 @@ private fun SoundscapeSponsorUnlockDialog(
         },
     )
 }
+
+private fun formatPass(seconds: Int): String =
+    if (seconds >= 3600) "${seconds / 3600}h ${seconds % 3600 / 60}m" else "${seconds / 60}m"

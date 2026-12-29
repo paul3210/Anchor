@@ -63,7 +63,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.BuildConfig
 import com.example.data.local.AnchorInteractiveState
 import com.example.service.DeviceManufacturerGroup
 import com.example.ui.components.AnchorCard
@@ -98,7 +97,6 @@ fun ProfileSettingsSheetContent(
     onToggleAutoStartRest: (Boolean) -> Unit = {},
     onToggleSundayDigest: (Boolean) -> Unit = {},
     onPreviewSundayDigest: () -> Unit = {},
-    onToggleSimulatePro: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
 
@@ -163,6 +161,10 @@ fun ProfileSettingsSheetContent(
                     color = AnchorTheme.extendedColors.mutedText,
                 )
             }
+        }
+
+        item(key = "settings_google", contentType = "google_card") {
+            GoogleAccountCard(onShowBanner = onShowBanner)
         }
 
         // Local Sanctuary ID & JSON Backup Card
@@ -411,47 +413,6 @@ fun ProfileSettingsSheetContent(
         )
         }
 
-        // Debug-only Pro Preview toggle
-        if (BuildConfig.DEBUG) {
-            item(key = "settings_debug_pro", contentType = "settings_card") {
-            AnchorCard(
-                containerColor = AnchorTheme.extendedColors.cardSubtle,
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Preview: Toggle Pro Status",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = if (interactive.isProUnlocked) {
-                                "Pro active (preview mode)"
-                            } else {
-                                "Free tier active (3-app cap & voluntary ads)"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = AnchorTheme.extendedColors.mutedText,
-                        )
-                    }
-                    Switch(
-                        checked = interactive.isProUnlocked,
-                        onCheckedChange = onToggleSimulatePro,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                            checkedTrackColor = MaterialTheme.colorScheme.primary,
-                        ),
-                        modifier = Modifier.testTag("profile_preview_pro_switch"),
-                    )
-                }
-            }
-            }
-        }
     }
 }
 

@@ -36,10 +36,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Air
 import androidx.compose.material.icons.outlined.HourglassTop
 import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Spa
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -158,14 +156,7 @@ fun InterceptionOverlayHost(
             is ActiveInterceptionOverlay.LimitReachedCoolOff -> {
                 LimitReachedOverlayContent(
                     gateway = overlay.gateway,
-                    onStepBackToHome = onReturnToFocusHome,
-                    onUnlockFiveMinPass = {
-                        onGrantFiveMinPass(
-                            initialTrigger.ifBlank { ImpulseTriggerOption.HABIT.storageKey },
-                            overlay.gateway.id,
-                            "",
-                        )
-                    },
+                    onReturnToFocus = onReturnToFocusHome,
                 )
             }
         }
@@ -653,26 +644,30 @@ private fun BreathPacerOverlayContent(
 @Composable
 private fun LimitReachedOverlayContent(
     gateway: ImpulseGatewayItem,
-    onStepBackToHome: () -> Unit,
-    onUnlockFiveMinPass: () -> Unit,
+    onReturnToFocus: () -> Unit,
 ) {
-    var clipStarted by remember { mutableStateOf(false) }
-    var secondsLeft by remember { mutableIntStateOf(30) }
+    var isInhale by remember { mutableStateOf(false) }
 
-    LaunchedEffect(clipStarted) {
-        if (clipStarted && secondsLeft > 0) {
-            while (secondsLeft > 0) {
-                delay(1_000L)
-                secondsLeft = (secondsLeft - 1).coerceAtLeast(0)
-            }
+    LaunchedEffect(Unit) {
+        while (true) {
+            isInhale = !isInhale
+            delay(3_000L)
         }
     }
 
-    val unlocked = clipStarted && secondsLeft == 0
+    val scaleState = animateFloatAsState(
+        targetValue = if (isInhale) 1.0f else 0.56f,
+        animationSpec = tween(2_800, easing = FastOutSlowInEasing),
+        label = "limit_breath_scale",
+    )
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val primaryContainer = MaterialTheme.colorScheme.primaryContainer
+    val hairline = AnchorTheme.extendedColors.hairlineBorder
 
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp, vertical = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
@@ -698,72 +693,41 @@ private fun LimitReachedOverlayContent(
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "You've reached today's open cap for ${gateway.appName}. Choose to step back or cool off before unlocking a 5-minute pass.",
+                text = "You've reached today's open cap for ${gateway.appName}. Take a slow breath, then return to what matters.",
                 style = MaterialTheme.typography.bodyLarge,
                 color = AnchorTheme.extendedColors.mutedText,
                 textAlign = TextAlign.Center,
             )
         }
 
-        AnchorCard(contentPadding = PaddingValues(20.dp)) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                EditorialBadge(
-                    text = "SIMULATED REWARDED CLIP",
-                    dotColor = AnchorTheme.extendedColors.alertAccent,
-                )
-                Spacer(modifier = Modifier.height(12.dp))
+        Box(
+            modifier = Modifier
+                .padding(vertical = 24.dp)
+                .size(220.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val scale = scaleState.value
+                val maxR = size.minDimension / 2f
+                drawCircle(color = hairline.copy(alpha = 0.7f), radius = maxR - 2.dp.toPx(), style = Stroke(1.dp.toPx()))
+                drawCircle(color = primaryContainer.copy(alpha = 0.8f), radius = maxR * (0.45f + 0.50f * scale))
+                drawCircle(color = primaryColor.copy(alpha = 0.25f), radius = maxR * (0.30f + 0.42f * scale))
+                drawCircle(color = primaryColor, radius = maxR * (0.36f + 0.30f * scale), style = Stroke(2.dp.toPx()))
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(Icons.Outlined.Air, contentDescription = null, tint = primaryColor, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "00:%02d".format(secondsLeft),
-                    style = TabularDisplayStyle,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    text = if (isInhale) "Inhale slowly..." else "Exhale...",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AnchorTheme.extendedColors.mutedText,
                 )
-                Spacer(modifier = Modifier.height(12.dp))
-                LinearProgressIndicator(
-                    progress = { (30 - secondsLeft) / 30f },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(100.dp)),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = AnchorTheme.extendedColors.hairlineBorder,
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                if (!clipStarted) {
-                    OutlinedButton(
-                        onClick = { clipStarted = true },
-                        shape = RoundedCornerShape(100.dp),
-                        border = BorderStroke(1.dp, AnchorTheme.extendedColors.hairlineBorder),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("limit_start_clip_button"),
-                    ) {
-                        Icon(Icons.Outlined.PlayCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Watch 30s Clip for 5m Pass")
-                    }
-                } else if (!unlocked) {
-                    Text(
-                        text = "Cooling off... noticing the urge fade.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = AnchorTheme.extendedColors.mutedText,
-                    )
-                } else {
-                    AnchorPrimaryButton(
-                        text = "Activate 5m Pass",
-                        onClick = onUnlockFiveMinPass,
-                        testTag = "limit_activate_pass_button",
-                    )
-                }
             }
         }
 
         AnchorPrimaryButton(
-            text = "Step Back to Home",
-            onClick = onStepBackToHome,
+            text = "Return to Focus",
+            onClick = onReturnToFocus,
             testTag = "limit_step_back_home_button",
         )
     }

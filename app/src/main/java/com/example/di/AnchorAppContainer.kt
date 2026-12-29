@@ -6,30 +6,34 @@ import com.example.data.local.AnchorDatabase
 import com.example.data.local.AnchorPreferencesStore
 import com.example.data.local.AnchorPrefsRepository
 import com.example.data.repository.AnchorRepository
-import com.example.monetization.BillingManager
+import com.example.monetization.AnchorAdManager
+import com.example.monetization.AnchorBillingManager
 import com.example.monetization.MonetizationLocator
-import com.example.monetization.RewardedAdManager
 
 class AnchorAppContainer(context: Context) {
     private val database: AnchorDatabase = AnchorDatabase.getInstance(context)
     private val preferencesStore: AnchorPreferencesStore = AnchorPreferencesStore(context)
     val prefsRepository: AnchorPrefsRepository = AnchorPrefsRepository(context)
     val soundscapeEngine: SoundscapeEngine = SoundscapeEngine()
-    val rewardedAdManager: RewardedAdManager = RewardedAdManager(context)
-    val billingManager: BillingManager = BillingManager(
-        context = context,
-        prefsRepository = prefsRepository,
-        onProEntitlementChanged = { isPro ->
-            rewardedAdManager.updateProStatus(isPro)
-        },
-    )
+    val adManager: AnchorAdManager = AnchorAdManager(context)
+    val billingManager: AnchorBillingManager = AnchorBillingManager(context, prefsRepository)
     val repository: AnchorRepository = AnchorRepository(
         database = database,
         preferencesStore = preferencesStore,
     )
 
     init {
-        MonetizationLocator.rewardedAdManager = rewardedAdManager
+        MonetizationLocator.adManager = adManager
         MonetizationLocator.billingManager = billingManager
+    }
+
+    companion object {
+        @Volatile
+        private var instance: AnchorAppContainer? = null
+
+        /** One per process, so billing and the ViewModel share one repository. */
+        fun get(context: Context): AnchorAppContainer = instance ?: synchronized(this) {
+            instance ?: AnchorAppContainer(context.applicationContext).also { instance = it }
+        }
     }
 }
