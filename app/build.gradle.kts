@@ -24,16 +24,18 @@ android {
 
   signingConfigs {
     create("release") {
-      val keystorePath =
-          System.getenv("RELEASE_KEYSTORE_PATH")
-              ?: System.getenv("KEYSTORE_PATH")
-              ?: "${rootDir}/my-upload-key.jks"
-      storeFile = file(keystorePath)
-      storePassword =
-          System.getenv("RELEASE_KEYSTORE_PASSWORD") ?: System.getenv("STORE_PASSWORD")
-      keyAlias = System.getenv("RELEASE_KEY_ALIAS") ?: "upload"
-      keyPassword =
-          System.getenv("RELEASE_KEY_PASSWORD") ?: System.getenv("KEY_PASSWORD")
+      // Treats unset and blank variables the same, so the fallback still applies.
+      fun env(name: String): String? = System.getenv(name)?.takeIf { it.isNotBlank() }
+
+      // GitHub Actions names come first, then Google AI Studio's names.
+      storeFile =
+          file(
+              env("RELEASE_KEYSTORE_PATH")
+                  ?: env("KEYSTORE_PATH")
+                  ?: "${rootDir}/my-upload-key.jks")
+      storePassword = env("RELEASE_KEYSTORE_PASSWORD") ?: env("STORE_PASSWORD")
+      keyAlias = env("RELEASE_KEY_ALIAS") ?: "upload"
+      keyPassword = env("RELEASE_KEY_PASSWORD") ?: env("KEY_PASSWORD")
     }
     create("debugConfig") {
       storeFile = file("${rootDir}/debug.keystore")
